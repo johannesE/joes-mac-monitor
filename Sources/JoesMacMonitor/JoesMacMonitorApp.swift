@@ -5,6 +5,7 @@ import Darwin
 import IOKit
 import IOKit.ps
 import AppKit
+import SystemConfiguration
 #if canImport(FoundationModels)
 import FoundationModels
 #endif
@@ -285,18 +286,26 @@ private struct NetworkView: View {
 
 private struct PowerView: View {
     let snapshot: SystemSnapshot
+    private var batteryColor: Color {
+        if snapshot.batteryLevel < 20 { return .red }
+        if let health = snapshot.batteryHealth, health < 80 { return .orange }
+        return .green
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             PageHeader(title: "Power", subtitle: "Battery level, condition, and charging", range: nil)
             HStack(spacing: 28) {
-                Gauge(value: snapshot.batteryLevel / 100) {
-                    Image(systemName: "battery.75percent")
-                } currentValueLabel: {
+                VStack(spacing: 9) {
+                    Image(systemName: "battery.100percent.bolt")
+                        .font(.system(size: 76, weight: .regular))
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(batteryColor)
                     Text(snapshot.batteryLevel.formatted(.number.precision(.fractionLength(0))) + "%")
-                } minimumValueLabel: { Text("0") } maximumValueLabel: { Text("100") }
-                .gaugeStyle(.accessoryCircularCapacity)
-                .tint(.orange)
-                .scaleEffect(2.1)
+                        .font(.system(size: 34, weight: .semibold, design: .rounded))
+                    Text(snapshot.powerSource == "AC Power" ? "Charging" : snapshot.powerSource)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 .frame(width: 170, height: 170)
                 VStack(spacing: 0) {
                     Reading(title: "Battery health", value: snapshot.batteryHealth.map { "\($0.formatted(.number.precision(.fractionLength(0))))%" } ?? "Unavailable", icon: "heart.text.square")
@@ -497,7 +506,7 @@ private struct TimelineChart: View {
                     }
                 }
             }
-            .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)); AxisValueLabel(format: .dateTime.hour().minute()) } }
+            .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)); if range == .live { AxisValueLabel(format: .dateTime.hour().minute().second()) } else { AxisValueLabel(format: .dateTime.hour().minute()) } } }
             .chartOverlay { proxy in
                 GeometryReader { geometry in
                     Rectangle().fill(.clear).contentShape(Rectangle()).onContinuousHover { phase in
@@ -534,7 +543,7 @@ private struct NetworkTimelineChart: View {
             }
             .chartYScale(domain: 0...upperBound)
             .chartYAxis { AxisMarks(position: .leading) { value in AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)); AxisValueLabel { if let number = value.as(Double.self) { Text(number.formatted(.number.precision(.fractionLength(1)))) } } } }
-            .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)); AxisValueLabel(format: .dateTime.hour().minute()) } }
+            .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)); if range == .live { AxisValueLabel(format: .dateTime.hour().minute().second()) } else { AxisValueLabel(format: .dateTime.hour().minute()) } } }
             .chartOverlay { proxy in GeometryReader { geometry in Rectangle().fill(.clear).contentShape(Rectangle()).onContinuousHover { phase in switch phase { case .active(let location): let origin = geometry[proxy.plotAreaFrame].origin; if let date: Date = proxy.value(atX: location.x - origin.x) { selected = visible.min { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) } }; case .ended: selected = nil } } } }
             .frame(height: 165)
         }
@@ -663,7 +672,7 @@ private final class MonitorStore: ObservableObject {
     @Published var temperatureHistory: [TimeSample] = []
     @Published var cpuTemperatureHistory: [TimeSample] = []
     private var timer: AnyCancellable?
-    private var lastNetwork = NetworkTotals.zero
+    private var lastNetwork: [String: NetworkCounter] = [:]
     private var lastCPU: CPUTicks?
     private var lastDate = Date()
     private var selectedFolderUsage: [FolderUsage] = []
@@ -677,12 +686,13 @@ private final class MonitorStore: ObservableObject {
 
     func start() { guard timer == nil else { return }; refresh(); timer = Timer.publish(every: 2, on: .main, in: .common).autoconnect().sink { [weak self] _ in self?.refresh() } }
     private func refresh() {
-        let now = Date(); let totals = networkTotals(); let elapsed = max(now.timeIntervalSince(lastDate), 0.1)
-        let down = hasNetworkBaseline ? max(0, Int64(Double(totals.received - lastNetwork.received) / elapsed)) : 0; let up = hasNetworkBaseline ? max(0, Int64(Double(totals.sent - lastNetwork.sent) / elapsed)) : 0
+        let now = Date(); let counters = networkCounters(); let elapsed = max(now.timeIntervalSince(lastDate), 0.1)
+        let rates = hasNetworkBaseline ? networkRates(current: counters, previous: lastNetwork, elapsed: elapsed) : NetworkRates.zero
+        let down = rates.received; let up = rates.sent
         hasNetworkBaseline = true
-        lastNetwork = totals; lastDate = now
+        lastNetwork = counters; lastDate = now
         let currentCPU = cpuTicks(); let cpuUsage = cpuUsage(current: currentCPU, previous: lastCPU); lastCPU = currentCPU
-        var next = SystemSnapshot(); next.hasLoaded = true; next.cpuUsage = cpuUsage; next.totalMemory = ProcessInfo.processInfo.physicalMemory; next.usedMemory = usedMemory(); next.memoryFraction = Double(next.usedMemory) / Double(max(next.totalMemory, 1)); next.activeProcessors = ProcessInfo.processInfo.activeProcessorCount; next.cpuTemperatureMax = snapshot.cpuTemperatureMax; next.cpuTemperatureAverage = snapshot.cpuTemperatureAverage; next.fans = snapshot.fans; next.thermalState = thermalLabel(); next.isThermallyConstrained = thermalIsConstrained(); next.freeStorage = freeStorage(); next.storageUsedFraction = storageUsedFraction(free: next.freeStorage); next.downloadPerSecond = down; next.uploadPerSecond = up; next.networkInterfaces = totals.interfaces; next.processes = snapshot.processes; next.folders = selectedFolderUsage; next.folderRootName = selectedFolderURL?.lastPathComponent; applyBattery(to: &next); snapshot = next
+        var next = SystemSnapshot(); next.hasLoaded = true; next.cpuUsage = cpuUsage; next.totalMemory = ProcessInfo.processInfo.physicalMemory; next.usedMemory = usedMemory(); next.memoryFraction = Double(next.usedMemory) / Double(max(next.totalMemory, 1)); next.activeProcessors = ProcessInfo.processInfo.activeProcessorCount; next.cpuTemperatureMax = snapshot.cpuTemperatureMax; next.cpuTemperatureAverage = snapshot.cpuTemperatureAverage; next.fans = snapshot.fans; next.thermalState = thermalLabel(); next.isThermallyConstrained = thermalIsConstrained(); next.freeStorage = freeStorage(); next.storageUsedFraction = storageUsedFraction(free: next.freeStorage); next.downloadPerSecond = down; next.uploadPerSecond = up; next.networkInterfaces = counters.count; next.processes = snapshot.processes; next.folders = selectedFolderUsage; next.folderRootName = selectedFolderURL?.lastPathComponent; applyBattery(to: &next); snapshot = next
         append(TimeSample(date: now, value: next.cpuUsage), to: &cpuHistory)
         append(NetworkSample(date: now, received: Double(down) / 1_000_000, sent: Double(up) / 1_000_000), to: &networkHistory)
         if let temperature = next.batteryTemperature { append(TimeSample(date: now, value: temperature), to: &temperatureHistory) }
@@ -774,7 +784,8 @@ private func childFolderUsage(at root: URL) -> [FolderUsage] { let colors: [Colo
 private func directorySize(_ url: URL) -> Int64 { guard let enumerator = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey], options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return 0 }; var size: Int64 = 0; for case let item as URL in enumerator { let values = try? item.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]); if values?.isRegularFile == true { size += Int64(values?.fileSize ?? 0) } }; return size }
 private func thermalLabel() -> String { switch ProcessInfo.processInfo.thermalState { case .nominal: "No thermal pressure"; case .fair: "Elevated temperature"; case .serious: "Serious thermal pressure"; case .critical: "Critical thermal pressure"; @unknown default: "Thermal state unavailable" } }
 private func thermalIsConstrained() -> Bool { switch ProcessInfo.processInfo.thermalState { case .serious, .critical: true; default: false } }
-private struct NetworkTotals { var received: UInt64; var sent: UInt64; var interfaces: Int; static let zero = NetworkTotals(received: 0, sent: 0, interfaces: 0) }
+private struct NetworkCounter { let received: UInt64; let sent: UInt64 }
+private struct NetworkRates { let received: Int64; let sent: Int64; static let zero = NetworkRates(received: 0, sent: 0) }
 private func runningProcesses(previousEnergySamples: [Int: ProcessEnergySample]) -> ProcessScan {
     let task = Process()
     let output = Pipe()
@@ -843,7 +854,37 @@ private func smcFanReadings() -> [FanReading] {
         return FanReading(index: index, currentRPM: current[index], maximumRPM: maximum[index])
     }
 }
-private func networkTotals() -> NetworkTotals { var addresses: UnsafeMutablePointer<ifaddrs>?; guard getifaddrs(&addresses) == 0, let first = addresses else { return .zero }; defer { freeifaddrs(addresses) }; var received: UInt64 = 0, sent: UInt64 = 0, names = Set<String>(); var cursor: UnsafeMutablePointer<ifaddrs>? = first; while let item = cursor { let interface = item.pointee; let flags = Int32(interface.ifa_flags); if interface.ifa_addr?.pointee.sa_family == UInt8(AF_LINK), flags & IFF_LOOPBACK == 0, flags & IFF_UP != 0, let data = interface.ifa_data?.assumingMemoryBound(to: if_data.self) { received += UInt64(data.pointee.ifi_ibytes); sent += UInt64(data.pointee.ifi_obytes); names.insert(String(cString: interface.ifa_name)) }; cursor = interface.ifa_next }; return NetworkTotals(received: received, sent: sent, interfaces: names.count) }
+private func primaryNetworkInterface() -> String? {
+    guard let store = SCDynamicStoreCreate(nil, "Joe's Mac Monitor" as CFString, nil, nil), let values = SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv4" as CFString) as? [String: Any] else { return nil }
+    return values[kSCDynamicStorePropNetPrimaryInterface as String] as? String
+}
+private func networkCounters() -> [String: NetworkCounter] {
+    let primary = primaryNetworkInterface()
+    var addresses: UnsafeMutablePointer<ifaddrs>?
+    guard getifaddrs(&addresses) == 0, let first = addresses else { return [:] }
+    defer { freeifaddrs(addresses) }
+    var result: [String: NetworkCounter] = [:]
+    var cursor: UnsafeMutablePointer<ifaddrs>? = first
+    while let item = cursor {
+        let interface = item.pointee
+        let name = String(cString: interface.ifa_name)
+        let flags = Int32(interface.ifa_flags)
+        let isFallbackPhysical = name.hasPrefix("en") || name.hasPrefix("eth") || name.hasPrefix("pdp_ip")
+        if interface.ifa_addr?.pointee.sa_family == UInt8(AF_LINK), flags & IFF_LOOPBACK == 0, flags & IFF_UP != 0, (primary.map { name == $0 } ?? isFallbackPhysical), let data = interface.ifa_data?.assumingMemoryBound(to: if_data.self) {
+            result[name] = NetworkCounter(received: UInt64(data.pointee.ifi_ibytes), sent: UInt64(data.pointee.ifi_obytes))
+        }
+        cursor = interface.ifa_next
+    }
+    return result
+}
+private func networkRates(current: [String: NetworkCounter], previous: [String: NetworkCounter], elapsed: TimeInterval) -> NetworkRates {
+    let totals = current.reduce(into: (received: UInt64(0), sent: UInt64(0))) { result, item in
+        guard let old = previous[item.key], item.value.received >= old.received, item.value.sent >= old.sent else { return }
+        result.received += item.value.received - old.received
+        result.sent += item.value.sent - old.sent
+    }
+    return NetworkRates(received: Int64(Double(totals.received) / elapsed), sent: Int64(Double(totals.sent) / elapsed))
+}
 private typealias IOHIDEventSystemClientRef = OpaquePointer
 private typealias IOHIDServiceClientRef = OpaquePointer
 private typealias IOHIDEventRef = OpaquePointer

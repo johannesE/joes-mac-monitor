@@ -44,6 +44,7 @@ private struct MonitorWindow: View {
             .background(Color(nsColor: .windowBackgroundColor))
         }
         .task { store.start() }
+        .onAppear { store.start() }
         .preferredColorScheme(appearance.colorScheme)
         .toolbar {
             ToolbarItem {
@@ -515,6 +516,7 @@ private final class MonitorStore: ObservableObject {
     private var lastCPU: CPUTicks?
     private var lastDate = Date()
     private var selectedFolderUsage: [FolderUsage] = []
+    private var isLoadingProcesses = false
 
     func start() { guard timer == nil else { return }; refresh(); timer = Timer.publish(every: 2, on: .main, in: .common).autoconnect().sink { [weak self] _ in self?.refresh() } }
     private func refresh() {
@@ -522,13 +524,26 @@ private final class MonitorStore: ObservableObject {
         let down = max(0, Int64(Double(totals.received - lastNetwork.received) / elapsed)); let up = max(0, Int64(Double(totals.sent - lastNetwork.sent) / elapsed))
         lastNetwork = totals; lastDate = now
         let currentCPU = cpuTicks(); let cpuUsage = cpuUsage(current: currentCPU, previous: lastCPU); lastCPU = currentCPU
-        var next = SystemSnapshot(); next.cpuUsage = cpuUsage; next.totalMemory = ProcessInfo.processInfo.physicalMemory; next.usedMemory = usedMemory(); next.memoryFraction = Double(next.usedMemory) / Double(max(next.totalMemory, 1)); next.activeProcessors = ProcessInfo.processInfo.activeProcessorCount; next.thermalState = thermalLabel(); next.isThermallyConstrained = thermalIsConstrained(); next.freeStorage = freeStorage(); next.storageUsedFraction = storageUsedFraction(free: next.freeStorage); next.downloadPerSecond = down; next.uploadPerSecond = up; next.networkInterfaces = totals.interfaces; next.processes = runningProcesses(); next.folders = selectedFolderUsage; applyBattery(to: &next); snapshot = next
+        var next = SystemSnapshot(); next.cpuUsage = cpuUsage; next.totalMemory = ProcessInfo.processInfo.physicalMemory; next.usedMemory = usedMemory(); next.memoryFraction = Double(next.usedMemory) / Double(max(next.totalMemory, 1)); next.activeProcessors = ProcessInfo.processInfo.activeProcessorCount; next.thermalState = thermalLabel(); next.isThermallyConstrained = thermalIsConstrained(); next.freeStorage = freeStorage(); next.storageUsedFraction = storageUsedFraction(free: next.freeStorage); next.downloadPerSecond = down; next.uploadPerSecond = up; next.networkInterfaces = totals.interfaces; next.processes = snapshot.processes; next.folders = selectedFolderUsage; applyBattery(to: &next); snapshot = next
         append(TimeSample(date: now, value: next.cpuUsage), to: &cpuHistory)
         append(TimeSample(date: now, value: Double(down) / 1_000_000), to: &networkHistory)
         if let temperature = next.batteryTemperature { append(TimeSample(date: now, value: temperature), to: &temperatureHistory) }
+        refreshProcessesIfNeeded()
     }
 
     private func append(_ sample: TimeSample, to history: inout [TimeSample]) { history.append(sample); let cutoff = Date().addingTimeInterval(-86_400); history.removeAll { $0.date < cutoff } }
+    private func refreshProcessesIfNeeded() {
+        guard !isLoadingProcesses else { return }
+        isLoadingProcesses = true
+        Task.detached { [weak self] in
+            let processes = runningProcesses()
+            await MainActor.run {
+                guard let self else { return }
+                self.snapshot.processes = processes
+                self.isLoadingProcesses = false
+            }
+        }
+    }
 
     func chooseFolderForAnalysis() {
         let panel = NSOpenPanel()
@@ -567,8 +582,9 @@ private func runningProcesses() -> [ProcessInfoRow] {
     task.executableURL = URL(fileURLWithPath: "/bin/ps")
     task.arguments = ["-axo", "pid=,pcpu=,rss=,comm="]
     task.standardOutput = output
-    do { try task.run(); task.waitUntilExit() } catch { return [] }
+    do { try task.run() } catch { return [] }
     let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    task.waitUntilExit()
     return text.split(whereSeparator: \.isNewline).compactMap { line in
         let fields = line.split(maxSplits: 3, whereSeparator: \.isWhitespace)
         guard fields.count == 4, let pid = Int(fields[0]), let cpu = Double(fields[1]), let rssKB = Int64(fields[2]) else { return nil }

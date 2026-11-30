@@ -4,7 +4,9 @@ A native macOS monitor built with SwiftUI. It keeps the important signals togeth
 
 ## Run
 
-Open `Package.swift` in Xcode and press Run, or use:
+Open `JoesMacMonitor.xcodeproj` in Xcode and press Run. This creates a normal macOS `.app` with the bundle identifier `com.johannese.joesmacmonitor`.
+
+The Swift package is also retained for command-line development:
 
 ```sh
 swift run

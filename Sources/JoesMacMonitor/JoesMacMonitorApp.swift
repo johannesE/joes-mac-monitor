@@ -1,4 +1,5 @@
 import SwiftUI
+import Charts
 import Combine
 import Darwin
 import IOKit
@@ -27,14 +28,17 @@ private struct MonitorWindow: View {
             Sidebar(selection: $selection, snapshot: store.snapshot)
                 .navigationSplitViewColumnWidth(min: 205, ideal: 220, max: 240)
         } detail: {
+            ZStack(alignment: .topLeading) {
             Group {
                 switch selection {
-                case .overview: OverviewView(snapshot: store.snapshot, history: store.history, range: $range, chooseFolder: store.chooseFolderForAnalysis, selectSection: { selection = $0 })
-                case .cpu: CPUView(snapshot: store.snapshot, history: store.history, range: $range)
+                case .overview: OverviewView(snapshot: store.snapshot, history: store.cpuHistory, range: $range, chooseFolder: store.chooseFolderForAnalysis, selectSection: { selection = $0 })
+                case .cpu: CPUView(snapshot: store.snapshot, history: store.cpuHistory, range: $range)
                 case .network: NetworkView(snapshot: store.snapshot, history: store.networkHistory, range: $range)
-                case .power: PowerView(snapshot: store.snapshot)
+                case .power: PowerView(snapshot: store.snapshot, history: store.temperatureHistory, range: $range)
                 case .storage: StorageView(snapshot: store.snapshot, chooseFolder: store.chooseFolderForAnalysis)
                 }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
             .padding(24)
             .background(Color(nsColor: .windowBackgroundColor))
@@ -75,6 +79,7 @@ private enum MonitorSection: String, CaseIterable, Identifiable {
 private enum TimeRange: String, CaseIterable, Identifiable {
     case live = "Live", hour = "1h", day = "24h"
     var id: String { rawValue }
+    var interval: TimeInterval { switch self { case .live: 60; case .hour: 3_600; case .day: 86_400 } }
 }
 
 private enum Appearance: String, CaseIterable, Identifiable {
@@ -144,7 +149,7 @@ private struct Sidebar: View {
 private struct PageHeader: View {
     let title: String
     let subtitle: String
-    @Binding var range: TimeRange
+    let range: Binding<TimeRange>?
 
     var body: some View {
         HStack(alignment: .top) {
@@ -153,18 +158,20 @@ private struct PageHeader: View {
                 Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
             }
             Spacer()
-            Picker("Time range", selection: $range) {
-                ForEach(TimeRange.allCases) { value in Text(value.rawValue).tag(value) }
+            if let range {
+                Picker("Time range", selection: range) {
+                    ForEach(TimeRange.allCases) { value in Text(value.rawValue).tag(value) }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 185)
             }
-            .pickerStyle(.segmented)
-            .frame(width: 185)
         }
     }
 }
 
 private struct OverviewView: View {
     let snapshot: SystemSnapshot
-    let history: [Double]
+    let history: [TimeSample]
     @Binding var range: TimeRange
     let chooseFolder: () -> Void
     let selectSection: (MonitorSection) -> Void
@@ -172,14 +179,14 @@ private struct OverviewView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             PageHeader(title: "Overview", subtitle: "MacBook Pro · live system activity", range: $range)
-            ActivityField(history: history, cpu: snapshot.cpuUsage, memory: snapshot.memoryFraction)
+            ActivityField(history: history, cpu: snapshot.cpuUsage, memory: snapshot.memoryFraction, range: range)
             HStack(spacing: 12) {
                 MetricTile(title: "CPU", value: snapshot.cpuUsage, unit: "%", detail: "\(snapshot.activeProcessors) active cores", icon: "cpu", color: .blue, action: { selectSection(.cpu) })
                 MetricTile(title: "Battery health", value: snapshot.batteryHealth ?? 0, unit: "%", detail: snapshot.batteryDetail, icon: "battery.75percent", color: .orange, unavailable: snapshot.batteryHealth == nil, action: { selectSection(.power) })
                 MetricTile(title: "Storage", value: snapshot.storageUsedFraction * 100, unit: "%", detail: snapshot.freeStorage.formatted(.byteCount(style: .file)), icon: "internaldrive", color: .purple, suffix: " free", action: { selectSection(.storage) })
             }
             HStack(alignment: .top, spacing: 12) {
-                RunningAppsPanel(apps: snapshot.runningApps)
+                ProcessPanel(processes: snapshot.processes)
                 FolderPanel(folders: snapshot.folders, chooseFolder: chooseFolder)
             }
         }
@@ -188,30 +195,30 @@ private struct OverviewView: View {
 
 private struct CPUView: View {
     let snapshot: SystemSnapshot
-    let history: [Double]
+    let history: [TimeSample]
     @Binding var range: TimeRange
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             PageHeader(title: "CPU & Memory", subtitle: "Load, pressure, and available memory", range: $range)
-            ActivityField(history: history, cpu: snapshot.cpuUsage, memory: snapshot.memoryFraction)
+            ActivityField(history: history, cpu: snapshot.cpuUsage, memory: snapshot.memoryFraction, range: range)
             HStack(spacing: 12) {
                 DetailTile(title: "CPU in use", value: "\(snapshot.cpuUsage.formatted(.number.precision(.fractionLength(1))))%", icon: "cpu")
-                DetailTile(title: "Memory used", value: "\(snapshot.usedMemory.formatted(.byteCount(style: .memory)))", icon: "memorychip")
-                DetailTile(title: "Physical memory", value: snapshot.totalMemory.formatted(.byteCount(style: .memory)), icon: "server.rack")
+                DetailTile(title: "Memory used", value: "\(snapshot.usedMemory.formatted(.byteCount(style: .memory))) / \(snapshot.totalMemory.formatted(.byteCount(style: .memory)))", icon: "memorychip")
+                DetailTile(title: "Memory pressure", value: "\((snapshot.memoryFraction * 100).formatted(.number.precision(.fractionLength(0))))%", icon: "server.rack")
             }
-            RunningAppsPanel(apps: snapshot.runningApps)
+            ProcessPanel(processes: snapshot.processes)
         }
     }
 }
 
 private struct NetworkView: View {
     let snapshot: SystemSnapshot
-    let history: [Double]
+    let history: [TimeSample]
     @Binding var range: TimeRange
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             PageHeader(title: "Network", subtitle: "Interface throughput and connectivity", range: $range)
-            NetworkField(history: history, current: snapshot.downloadPerSecond)
+            NetworkField(history: history, current: snapshot.downloadPerSecond, range: range)
             HStack(spacing: 12) {
                 DetailTile(title: "Receiving", value: snapshot.downloadPerSecond.formatted(.byteCount(style: .file)) + "/s", icon: "arrow.down.circle")
                 DetailTile(title: "Sending", value: snapshot.uploadPerSecond.formatted(.byteCount(style: .file)) + "/s", icon: "arrow.up.circle")
@@ -224,9 +231,11 @@ private struct NetworkView: View {
 
 private struct PowerView: View {
     let snapshot: SystemSnapshot
+    let history: [TimeSample]
+    @Binding var range: TimeRange
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            PageHeader(title: "Power & Heat", subtitle: "Battery condition and public thermal status", range: .constant(.live))
+            PageHeader(title: "Power & Heat", subtitle: "Battery condition and public thermal status", range: $range)
             HStack(spacing: 28) {
                 Gauge(value: snapshot.batteryLevel / 100) {
                     Image(systemName: "battery.75percent")
@@ -246,6 +255,10 @@ private struct PowerView: View {
                 }
                 .frame(maxWidth: 410)
             }
+            TemperatureField(history: history, current: snapshot.batteryTemperature, range: range)
+            Text("CPU, GPU and disk sensor temperatures are not available through macOS’s public APIs. Battery temperature is shown when your Mac reports it.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
             SystemLink(title: "Open Battery settings", icon: "battery.100.bolt", url: "x-apple.systempreferences:com.apple.Battery-Settings.extension")
         }
     }
@@ -256,7 +269,7 @@ private struct StorageView: View {
     let chooseFolder: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            PageHeader(title: "Storage", subtitle: "A practical map of your disk", range: .constant(.live))
+            PageHeader(title: "Storage", subtitle: "A practical map of your disk", range: nil)
             VStack(alignment: .leading, spacing: 10) {
                 HStack { Text("Macintosh HD").font(.headline); Spacer(); Text("\(snapshot.freeStorage.formatted(.byteCount(style: .file))) free").foregroundStyle(.secondary) }
                 GeometryReader { proxy in
@@ -281,33 +294,14 @@ private struct StorageView: View {
 }
 
 private struct ActivityField: View {
-    let history: [Double]
+    let history: [TimeSample]
     let cpu: Double
     let memory: Double
+    let range: TimeRange
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack { VStack(alignment: .leading, spacing: 3) { Text("System activity").font(.headline); Text("CPU load and memory pressure · last 60 seconds").font(.caption).foregroundStyle(.secondary) }; Spacer(); Label(cpu > 80 ? "High load" : "No pressure", systemImage: cpu > 80 ? "exclamationmark.triangle.fill" : "checkmark.circle.fill").font(.caption).foregroundStyle(cpu > 80 ? .orange : .green) }
-            HStack(spacing: 8) {
-                YAxis(top: "100%", middle: "50%", bottom: "0%")
-                GeometryReader { proxy in
-                    let points = graphPoints(history, size: proxy.size)
-                    ZStack(alignment: .bottom) {
-                        VStack { Divider(); Spacer(); Divider(); Spacer(); Divider() }.opacity(0.45)
-                    Path { path in
-                        path.move(to: CGPoint(x: 0, y: proxy.size.height))
-                        for point in points { path.addLine(to: point) }
-                        path.addLine(to: CGPoint(x: proxy.size.width, y: proxy.size.height))
-                        path.closeSubpath()
-                    }.fill(.blue.opacity(0.12))
-                    Path { path in
-                        guard let first = points.first else { return }; path.move(to: first)
-                        for point in points.dropFirst() { path.addLine(to: point) }
-                    }.stroke(.blue, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
-                    Rectangle().fill(.purple.opacity(0.8)).frame(height: max(3, proxy.size.height * memory)).frame(maxWidth: .infinity, alignment: .leading).opacity(0.18)
-                    }
-                }
-            }
-            .frame(height: 135)
+            HStack { VStack(alignment: .leading, spacing: 3) { Text("System activity").font(.headline); Text("CPU utilisation over the selected range").font(.caption).foregroundStyle(.secondary) }; Spacer(); Label(cpu > 80 ? "High load" : "No pressure", systemImage: cpu > 80 ? "exclamationmark.triangle.fill" : "checkmark.circle.fill").font(.caption).foregroundStyle(cpu > 80 ? .orange : .green) }
+            TimelineChart(samples: history, range: range, title: "CPU utilisation", unit: "%", color: .blue, domain: 0...100)
         }
         .padding(19)
         .background(.background, in: RoundedRectangle(cornerRadius: 14))
@@ -315,40 +309,96 @@ private struct ActivityField: View {
 }
 
 private struct NetworkField: View {
-    let history: [Double]
+    let history: [TimeSample]
     let current: Int64
+    let range: TimeRange
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack { VStack(alignment: .leading, spacing: 3) { Text("Network flow").font(.headline); Text("Incoming traffic · last 60 seconds").font(.caption).foregroundStyle(.secondary) }; Spacer(); Text(current.formatted(.byteCount(style: .file)) + "/s").font(.headline).monospacedDigit() }
-            HStack(spacing: 8) {
-                YAxis(top: "2 MB/s", middle: "1 MB/s", bottom: "0")
-                GeometryReader { proxy in
-                    HStack(alignment: .bottom, spacing: 3) {
-                        ForEach(Array(history.enumerated()), id: \.offset) { _, value in
-                            Capsule().fill(.mint).frame(height: max(3, proxy.size.height * min(value / 100, 1)))
-                        }
-                    }
-                }
-            }.frame(height: 135)
+            HStack { VStack(alignment: .leading, spacing: 3) { Text("Network flow").font(.headline); Text("Incoming traffic over the selected range").font(.caption).foregroundStyle(.secondary) }; Spacer(); Text(current.formatted(.byteCount(style: .file)) + "/s").font(.headline).monospacedDigit() }
+            TimelineChart(samples: history, range: range, title: "Incoming throughput", unit: "MB/s", color: .mint)
         }.padding(19).background(.background, in: RoundedRectangle(cornerRadius: 14))
     }
 }
 
-private struct YAxis: View {
-    let top: String
-    let middle: String
-    let bottom: String
+private struct TemperatureField: View {
+    let history: [TimeSample]
+    let current: Double?
+    let range: TimeRange
     var body: some View {
-        VStack(alignment: .trailing) {
-            Text(top)
-            Spacer()
-            Text(middle)
-            Spacer()
-            Text(bottom)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack { VStack(alignment: .leading, spacing: 3) { Text("Battery temperature").font(.headline); Text("Reported by the battery controller").font(.caption).foregroundStyle(.secondary) }; Spacer(); Text(current.map { "\($0.formatted(.number.precision(.fractionLength(1)))) °C" } ?? "Unavailable").font(.headline).monospacedDigit() }
+            TimelineChart(samples: history, range: range, title: "Battery temperature", unit: "°C", color: .orange)
         }
-        .font(.caption2)
-        .foregroundStyle(.secondary)
-        .frame(width: 42, alignment: .trailing)
+        .padding(19)
+        .background(.background, in: RoundedRectangle(cornerRadius: 14))
+    }
+}
+
+private struct TimelineChart: View {
+    let samples: [TimeSample]
+    let range: TimeRange
+    let title: String
+    let unit: String
+    let color: Color
+    var domain: ClosedRange<Double>? = nil
+    @State private var selected: TimeSample?
+
+    private var visible: [TimeSample] { samples.filter { $0.date >= Date().addingTimeInterval(-range.interval) } }
+    private var yDomain: ClosedRange<Double> {
+        if let domain { return domain }
+        let maximum = max(visible.map(\.value).max() ?? 1, 0.1)
+        return 0...(maximum * 1.2)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("\(title) (\(unit))")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Chart(visible) { sample in
+                AreaMark(x: .value("Time", sample.date), y: .value(title, sample.value))
+                    .foregroundStyle(color.opacity(0.12))
+                LineMark(x: .value("Time", sample.date), y: .value(title, sample.value))
+                    .foregroundStyle(color)
+                    .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                if let selected {
+                    RuleMark(x: .value("Time", selected.date))
+                        .foregroundStyle(.secondary.opacity(0.55))
+                        .annotation(position: .top, overflowResolution: .init(x: .fit, y: .disabled)) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(selected.value.formatted(.number.precision(.fractionLength(unit == "%" ? 1 : 2))) + " " + unit).font(.caption.weight(.semibold))
+                                Text(selected.date, format: .dateTime.hour().minute().second()).font(.caption2).foregroundStyle(.secondary)
+                            }
+                            .padding(6).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+                        }
+                }
+            }
+            .chartYScale(domain: yDomain)
+            .chartYAxis {
+                AxisMarks(position: .leading) { value in
+                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
+                    AxisValueLabel {
+                        if let number = value.as(Double.self) { Text(number.formatted(.number.precision(.fractionLength(unit == "%" ? 0 : 1)))) }
+                    }
+                }
+            }
+            .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)); AxisValueLabel(format: .dateTime.hour().minute()) } }
+            .chartOverlay { proxy in
+                GeometryReader { geometry in
+                    Rectangle().fill(.clear).contentShape(Rectangle()).onContinuousHover { phase in
+                        switch phase {
+                        case .active(let location):
+                            let origin = geometry[proxy.plotAreaFrame].origin
+                            if let date: Date = proxy.value(atX: location.x - origin.x) {
+                                selected = visible.min { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) }
+                            }
+                        case .ended: selected = nil
+                        }
+                    }
+                }
+            }
+            .frame(height: 165)
+        }
     }
 }
 
@@ -361,7 +411,48 @@ private struct MetricTile: View {
 }
 
 private struct DetailTile: View { let title: String, value: String, icon: String; var body: some View { VStack(alignment: .leading, spacing: 9) { Image(systemName: icon).foregroundStyle(.blue); Text(title).font(.caption).foregroundStyle(.secondary); Text(value).font(.title3.weight(.semibold)).monospacedDigit() }.frame(maxWidth: .infinity, alignment: .leading).padding(16).background(.background, in: RoundedRectangle(cornerRadius: 14)) } }
-private struct RunningAppsPanel: View { let apps: [String]; var body: some View { VStack(alignment: .leading, spacing: 7) { Label("Running apps", systemImage: "app.badge").font(.headline); ForEach(apps.prefix(5), id: \.self) { app in HStack { Image(systemName: "app.dashed").foregroundStyle(.blue); Text(app); Spacer() }.font(.subheadline).padding(.vertical, 2) } }.frame(maxWidth: .infinity, alignment: .leading).padding(16).background(.background, in: RoundedRectangle(cornerRadius: 14)) } }
+private struct ProcessPanel: View {
+    let processes: [ProcessInfoRow]
+    @State private var query = ""
+    @State private var sort: ProcessSort = .cpu
+
+    private var visible: [ProcessInfoRow] {
+        let matches = processes.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || String($0.pid).contains(query) }
+        return matches.sorted { sort == .cpu ? $0.cpu > $1.cpu : $0.memory > $1.memory }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("Processes", systemImage: "list.bullet.rectangle").font(.headline)
+                Spacer()
+                Picker("Sort", selection: $sort) { Text("CPU").tag(ProcessSort.cpu); Text("Memory").tag(ProcessSort.memory) }.pickerStyle(.segmented).frame(width: 155)
+            }
+            TextField("Filter by process name or PID", text: $query)
+                .textFieldStyle(.roundedBorder)
+            HStack {
+                Text("PROCESS"); Spacer(); Text("CPU").frame(width: 70, alignment: .trailing); Text("MEMORY").frame(width: 92, alignment: .trailing)
+            }
+            .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+            Divider()
+            ForEach(visible.prefix(8)) { process in
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) { Text(process.name).lineLimit(1); Text("PID \(process.pid)").font(.caption2).foregroundStyle(.secondary) }
+                    Spacer()
+                    Text(process.cpu.formatted(.number.precision(.fractionLength(1))) + "%").frame(width: 70, alignment: .trailing).monospacedDigit()
+                    Text(process.memory.formatted(.byteCount(style: .memory))).frame(width: 92, alignment: .trailing).monospacedDigit()
+                }
+                .font(.subheadline)
+                .padding(.vertical, 3)
+            }
+            if visible.isEmpty { Text("No processes match that filter.").font(.subheadline).foregroundStyle(.secondary).padding(.vertical, 10) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(.background, in: RoundedRectangle(cornerRadius: 14))
+    }
+}
+private enum ProcessSort { case cpu, memory }
 private struct FolderPanel: View {
     let folders: [FolderUsage]
     let chooseFolder: () -> Void
@@ -409,13 +500,16 @@ private struct SystemLink: View { let title: String, icon: String, url: String; 
 private func graphPoints(_ values: [Double], size: CGSize) -> [CGPoint] { values.enumerated().map { index, value in CGPoint(x: size.width * CGFloat(index) / CGFloat(max(values.count - 1, 1)), y: size.height * (1 - CGFloat(min(max(value, 0), 100) / 100))) } }
 
 private struct FolderUsage: Identifiable { let name: String; let size: Int64; let color: Color; let fraction: CGFloat; var id: String { name } }
-private struct SystemSnapshot { var cpuUsage = 0.0; var memoryFraction = 0.0; var usedMemory: UInt64 = 0; var totalMemory: UInt64 = 0; var activeProcessors = 0; var batteryLevel = 0.0; var batteryHealth: Double?; var batteryCycles: Int?; var batteryTemperature: Double?; var batteryDetail = "Battery unavailable"; var powerSource = "Unavailable"; var thermalState = "Nominal"; var isThermallyConstrained = false; var freeStorage: Int64 = 0; var storageUsedFraction = 0.0; var downloadPerSecond: Int64 = 0; var uploadPerSecond: Int64 = 0; var networkInterfaces = 0; var runningApps: [String] = []; var folders: [FolderUsage] = [] }
+private struct TimeSample: Identifiable { let date: Date; let value: Double; var id: Date { date } }
+private struct ProcessInfoRow: Identifiable { let pid: Int; let name: String; let cpu: Double; let memory: Int64; var id: Int { pid } }
+private struct SystemSnapshot { var cpuUsage = 0.0; var memoryFraction = 0.0; var usedMemory: UInt64 = 0; var totalMemory: UInt64 = 0; var activeProcessors = 0; var batteryLevel = 0.0; var batteryHealth: Double?; var batteryCycles: Int?; var batteryTemperature: Double?; var batteryDetail = "Battery unavailable"; var powerSource = "Unavailable"; var thermalState = "Nominal"; var isThermallyConstrained = false; var freeStorage: Int64 = 0; var storageUsedFraction = 0.0; var downloadPerSecond: Int64 = 0; var uploadPerSecond: Int64 = 0; var networkInterfaces = 0; var processes: [ProcessInfoRow] = []; var folders: [FolderUsage] = [] }
 
 @MainActor
 private final class MonitorStore: ObservableObject {
     @Published var snapshot = SystemSnapshot()
-    @Published var history = Array(repeating: 0.0, count: 40)
-    @Published var networkHistory = Array(repeating: 0.0, count: 40)
+    @Published var cpuHistory: [TimeSample] = []
+    @Published var networkHistory: [TimeSample] = []
+    @Published var temperatureHistory: [TimeSample] = []
     private var timer: AnyCancellable?
     private var lastNetwork = NetworkTotals.zero
     private var lastCPU: CPUTicks?
@@ -428,10 +522,13 @@ private final class MonitorStore: ObservableObject {
         let down = max(0, Int64(Double(totals.received - lastNetwork.received) / elapsed)); let up = max(0, Int64(Double(totals.sent - lastNetwork.sent) / elapsed))
         lastNetwork = totals; lastDate = now
         let currentCPU = cpuTicks(); let cpuUsage = cpuUsage(current: currentCPU, previous: lastCPU); lastCPU = currentCPU
-        var next = SystemSnapshot(); next.cpuUsage = cpuUsage; next.totalMemory = ProcessInfo.processInfo.physicalMemory; next.usedMemory = usedMemory(); next.memoryFraction = Double(next.usedMemory) / Double(max(next.totalMemory, 1)); next.activeProcessors = ProcessInfo.processInfo.activeProcessorCount; next.thermalState = thermalLabel(); next.isThermallyConstrained = thermalIsConstrained(); next.freeStorage = freeStorage(); next.storageUsedFraction = storageUsedFraction(free: next.freeStorage); next.downloadPerSecond = down; next.uploadPerSecond = up; next.networkInterfaces = totals.interfaces; next.runningApps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap(\.localizedName).sorted(); next.folders = selectedFolderUsage; applyBattery(to: &next); snapshot = next
-        history.removeFirst(); history.append(next.cpuUsage)
-        networkHistory.removeFirst(); networkHistory.append(min(100, Double(down) / 1_000_000 * 20))
+        var next = SystemSnapshot(); next.cpuUsage = cpuUsage; next.totalMemory = ProcessInfo.processInfo.physicalMemory; next.usedMemory = usedMemory(); next.memoryFraction = Double(next.usedMemory) / Double(max(next.totalMemory, 1)); next.activeProcessors = ProcessInfo.processInfo.activeProcessorCount; next.thermalState = thermalLabel(); next.isThermallyConstrained = thermalIsConstrained(); next.freeStorage = freeStorage(); next.storageUsedFraction = storageUsedFraction(free: next.freeStorage); next.downloadPerSecond = down; next.uploadPerSecond = up; next.networkInterfaces = totals.interfaces; next.processes = runningProcesses(); next.folders = selectedFolderUsage; applyBattery(to: &next); snapshot = next
+        append(TimeSample(date: now, value: next.cpuUsage), to: &cpuHistory)
+        append(TimeSample(date: now, value: Double(down) / 1_000_000), to: &networkHistory)
+        if let temperature = next.batteryTemperature { append(TimeSample(date: now, value: temperature), to: &temperatureHistory) }
     }
+
+    private func append(_ sample: TimeSample, to history: inout [TimeSample]) { history.append(sample); let cutoff = Date().addingTimeInterval(-86_400); history.removeAll { $0.date < cutoff } }
 
     func chooseFolderForAnalysis() {
         let panel = NSOpenPanel()
@@ -464,6 +561,22 @@ private func directorySize(_ url: URL) -> Int64 { guard let enumerator = FileMan
 private func thermalLabel() -> String { switch ProcessInfo.processInfo.thermalState { case .nominal: "Nominal"; case .fair: "Fair"; case .serious: "Serious"; case .critical: "Critical"; @unknown default: "Unknown" } }
 private func thermalIsConstrained() -> Bool { switch ProcessInfo.processInfo.thermalState { case .serious, .critical: true; default: false } }
 private struct NetworkTotals { var received: UInt64; var sent: UInt64; var interfaces: Int; static let zero = NetworkTotals(received: 0, sent: 0, interfaces: 0) }
+private func runningProcesses() -> [ProcessInfoRow] {
+    let task = Process()
+    let output = Pipe()
+    task.executableURL = URL(fileURLWithPath: "/bin/ps")
+    task.arguments = ["-axo", "pid=,pcpu=,rss=,comm="]
+    task.standardOutput = output
+    do { try task.run(); task.waitUntilExit() } catch { return [] }
+    let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    return text.split(whereSeparator: \.isNewline).compactMap { line in
+        let fields = line.split(maxSplits: 3, whereSeparator: \.isWhitespace)
+        guard fields.count == 4, let pid = Int(fields[0]), let cpu = Double(fields[1]), let rssKB = Int64(fields[2]) else { return nil }
+        let path = String(fields[3])
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        return ProcessInfoRow(pid: pid, name: name.isEmpty ? path : name, cpu: cpu, memory: rssKB * 1024)
+    }
+}
 private func networkTotals() -> NetworkTotals { var addresses: UnsafeMutablePointer<ifaddrs>?; guard getifaddrs(&addresses) == 0, let first = addresses else { return .zero }; defer { freeifaddrs(addresses) }; var received: UInt64 = 0, sent: UInt64 = 0, interfaces = 0; var cursor: UnsafeMutablePointer<ifaddrs>? = first; while let item = cursor { let interface = item.pointee; let flags = Int32(interface.ifa_flags); if flags & IFF_LOOPBACK == 0, flags & IFF_UP != 0, let data = interface.ifa_data?.assumingMemoryBound(to: if_data.self) { received += UInt64(data.pointee.ifi_ibytes); sent += UInt64(data.pointee.ifi_obytes); interfaces += 1 }; cursor = interface.ifa_next }; return NetworkTotals(received: received, sent: sent, interfaces: interfaces) }
 private func applyBattery(to snapshot: inout SystemSnapshot) { guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(), let sources = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef], let source = sources.first, let details = IOPSGetPowerSourceDescription(info, source)?.takeUnretainedValue() as? [String: Any] else { snapshot.batteryDetail = "No battery detected"; return }; let current = (details[kIOPSCurrentCapacityKey] as? NSNumber)?.doubleValue ?? 0; let max = (details[kIOPSMaxCapacityKey] as? NSNumber)?.doubleValue ?? 100; snapshot.batteryLevel = max > 0 ? current / max * 100 : 0; snapshot.powerSource = (details[kIOPSPowerSourceStateKey] as? String) ?? "Battery"; snapshot.batteryDetail = "\(snapshot.batteryLevel.formatted(.number.precision(.fractionLength(0))))% charged"; if let battery = smartBatteryDetails() { let design = battery.designCapacity; let maximum = battery.maximumCapacity; snapshot.batteryHealth = design > 0 && maximum > 0 ? min(100, maximum / design * 100) : nil; snapshot.batteryCycles = battery.cycleCount; snapshot.batteryTemperature = battery.temperature } }
 private struct SmartBatteryDetails { let designCapacity: Double; let maximumCapacity: Double; let cycleCount: Int?; let temperature: Double? }

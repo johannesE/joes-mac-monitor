@@ -30,7 +30,7 @@ private struct MonitorWindow: View {
                 switch selection {
                 case .overview: OverviewView(snapshot: store.snapshot, history: store.history, range: $range, chooseFolder: store.chooseFolderForAnalysis)
                 case .cpu: CPUView(snapshot: store.snapshot, history: store.history, range: $range)
-                case .network: NetworkView(snapshot: store.snapshot, history: store.history, range: $range)
+                case .network: NetworkView(snapshot: store.snapshot, history: store.networkHistory, range: $range)
                 case .power: PowerView(snapshot: store.snapshot)
                 case .storage: StorageView(snapshot: store.snapshot, chooseFolder: store.chooseFolderForAnalysis)
                 }
@@ -172,7 +172,7 @@ private struct OverviewView: View {
             PageHeader(title: "Overview", subtitle: "MacBook Pro · live system activity", range: $range)
             ActivityField(history: history, cpu: snapshot.cpuUsage, memory: snapshot.memoryFraction)
             HStack(spacing: 12) {
-                MetricTile(title: "CPU", value: snapshot.cpuUsage, unit: "%", detail: "(snapshot.activeProcessors) active cores", icon: "cpu", color: .blue)
+                MetricTile(title: "CPU", value: snapshot.cpuUsage, unit: "%", detail: "\(snapshot.activeProcessors) active cores", icon: "cpu", color: .blue)
                 MetricTile(title: "Battery health", value: snapshot.batteryHealth ?? 0, unit: "%", detail: snapshot.batteryDetail, icon: "battery.75percent", color: .orange, unavailable: snapshot.batteryHealth == nil)
                 MetricTile(title: "Storage", value: snapshot.storageUsedFraction * 100, unit: "%", detail: snapshot.freeStorage.formatted(.byteCount(style: .file)), icon: "internaldrive", color: .purple, suffix: " free")
             }
@@ -258,15 +258,16 @@ private struct StorageView: View {
                 HStack { Text("Macintosh HD").font(.headline); Spacer(); Text("\(snapshot.freeStorage.formatted(.byteCount(style: .file))) free").foregroundStyle(.secondary) }
                 GeometryReader { proxy in
                     HStack(spacing: 4) {
-                        ForEach(snapshot.folders) { folder in
-                            RoundedRectangle(cornerRadius: 7)
-                                .fill(folder.color)
-                                .frame(width: max(20, proxy.size.width * folder.fraction))
-                                .overlay(alignment: .bottomLeading) { if proxy.size.width * folder.fraction > 115 { Text(folder.name).font(.caption2).foregroundStyle(.white).padding(8) } }
-                        }
+                        RoundedRectangle(cornerRadius: 7)
+                            .fill(.purple)
+                            .frame(width: max(20, proxy.size.width * snapshot.storageUsedFraction))
+                            .overlay(alignment: .bottomLeading) { Text("Used").font(.caption2).foregroundStyle(.white).padding(8) }
+                        RoundedRectangle(cornerRadius: 7)
+                            .fill(.mint.opacity(0.8))
+                            .frame(width: max(20, proxy.size.width * (1 - snapshot.storageUsedFraction)))
+                            .overlay(alignment: .bottomLeading) { Text("Free").font(.caption2).foregroundStyle(.white).padding(8) }
                     }
-                }
-                .frame(height: 130)
+                }.frame(height: 130)
             }
             .padding(20)
             .background(.background.secondary, in: RoundedRectangle(cornerRadius: 14))
@@ -385,8 +386,10 @@ private struct SystemSnapshot { var cpuUsage = 0.0; var memoryFraction = 0.0; va
 private final class MonitorStore: ObservableObject {
     @Published var snapshot = SystemSnapshot()
     @Published var history = Array(repeating: 0.0, count: 40)
+    @Published var networkHistory = Array(repeating: 0.0, count: 40)
     private var timer: AnyCancellable?
     private var lastNetwork = NetworkTotals.zero
+    private var lastCPU: CPUTicks?
     private var lastDate = Date()
     private var selectedFolderUsage: [FolderUsage] = []
 
@@ -395,8 +398,10 @@ private final class MonitorStore: ObservableObject {
         let now = Date(); let totals = networkTotals(); let elapsed = max(now.timeIntervalSince(lastDate), 0.1)
         let down = max(0, Int64(Double(totals.received - lastNetwork.received) / elapsed)); let up = max(0, Int64(Double(totals.sent - lastNetwork.sent) / elapsed))
         lastNetwork = totals; lastDate = now
-        var next = SystemSnapshot(); next.cpuUsage = cpuLoad(); next.totalMemory = ProcessInfo.processInfo.physicalMemory; next.usedMemory = usedMemory(); next.memoryFraction = Double(next.usedMemory) / Double(max(next.totalMemory, 1)); next.activeProcessors = ProcessInfo.processInfo.activeProcessorCount; next.thermalState = thermalLabel(); next.isThermallyConstrained = ProcessInfo.processInfo.thermalState != .nominal; next.freeStorage = freeStorage(); next.storageUsedFraction = storageUsedFraction(free: next.freeStorage); next.downloadPerSecond = down; next.uploadPerSecond = up; next.networkInterfaces = totals.interfaces; next.runningApps = NSWorkspace.shared.runningApplications.compactMap(\.localizedName).sorted().prefix(12).map { $0 }; next.folders = selectedFolderUsage; applyBattery(to: &next); snapshot = next
+        let currentCPU = cpuTicks(); let cpuUsage = cpuUsage(current: currentCPU, previous: lastCPU); lastCPU = currentCPU
+        var next = SystemSnapshot(); next.cpuUsage = cpuUsage; next.totalMemory = ProcessInfo.processInfo.physicalMemory; next.usedMemory = usedMemory(); next.memoryFraction = Double(next.usedMemory) / Double(max(next.totalMemory, 1)); next.activeProcessors = ProcessInfo.processInfo.activeProcessorCount; next.thermalState = thermalLabel(); next.isThermallyConstrained = thermalIsConstrained(); next.freeStorage = freeStorage(); next.storageUsedFraction = storageUsedFraction(free: next.freeStorage); next.downloadPerSecond = down; next.uploadPerSecond = up; next.networkInterfaces = totals.interfaces; next.runningApps = NSWorkspace.shared.runningApplications.compactMap(\.localizedName).sorted().prefix(12).map { $0 }; next.folders = selectedFolderUsage; applyBattery(to: &next); snapshot = next
         history.removeFirst(); history.append(next.cpuUsage)
+        networkHistory.removeFirst(); networkHistory.append(min(100, Double(down) / 1_000_000 * 20))
     }
 
     func chooseFolderForAnalysis() {
@@ -419,13 +424,16 @@ private final class MonitorStore: ObservableObject {
     }
 }
 
-private func cpuLoad() -> Double { var info = host_cpu_load_info_data_t(); var count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info_data_t>.size / MemoryLayout<integer_t>.size); let result = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, $0, &count) } }; guard result == KERN_SUCCESS else { return 0 }; let total = Double(info.cpu_ticks.0 + info.cpu_ticks.1 + info.cpu_ticks.2 + info.cpu_ticks.3); return total > 0 ? (Double(info.cpu_ticks.0 + info.cpu_ticks.1 + info.cpu_ticks.2) / total) * 100 : 0 }
+private struct CPUTicks { let user: UInt32; let system: UInt32; let nice: UInt32; let idle: UInt32 }
+private func cpuTicks() -> CPUTicks { var info = host_cpu_load_info_data_t(); var count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info_data_t>.size / MemoryLayout<integer_t>.size); let result = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, $0, &count) } }; guard result == KERN_SUCCESS else { return CPUTicks(user: 0, system: 0, nice: 0, idle: 0) }; return CPUTicks(user: info.cpu_ticks.0, system: info.cpu_ticks.1, nice: info.cpu_ticks.2, idle: info.cpu_ticks.3) }
+private func cpuUsage(current: CPUTicks, previous: CPUTicks?) -> Double { guard let previous else { return 0 }; let user = UInt64(current.user &- previous.user); let system = UInt64(current.system &- previous.system); let nice = UInt64(current.nice &- previous.nice); let idle = UInt64(current.idle &- previous.idle); let total = user + system + nice + idle; guard total > 0 else { return 0 }; return Double(user + system + nice) / Double(total) * 100 }
 private func usedMemory() -> UInt64 { var pageSize: vm_size_t = 0; host_page_size(mach_host_self(), &pageSize); var stats = vm_statistics64_data_t(); var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.size / MemoryLayout<integer_t>.size); let result = withUnsafeMutablePointer(to: &stats) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count) } }; guard result == KERN_SUCCESS else { return 0 }; return UInt64(stats.active_count + stats.wire_count + stats.compressor_page_count) * UInt64(pageSize) }
 private func freeStorage() -> Int64 { let values = try? FileManager.default.attributesOfFileSystem(forPath: "/"); return (values?[.systemFreeSize] as? NSNumber)?.int64Value ?? 0 }
 private func storageUsedFraction(free: Int64) -> Double { let values = try? FileManager.default.attributesOfFileSystem(forPath: "/"); let total = (values?[.systemSize] as? NSNumber)?.int64Value ?? 1; return Double(total - free) / Double(total) }
 private func childFolderUsage(at root: URL) -> [FolderUsage] { let colors: [Color] = [.purple, .blue, .mint, .orange, .pink, .teal]; let urls = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []; return urls.enumerated().compactMap { index, url in let values = try? url.resourceValues(forKeys: [.isDirectoryKey]); guard values?.isDirectory == true else { return nil }; let size = directorySize(url); return FolderUsage(name: url.lastPathComponent, size: size, color: colors[index % colors.count], fraction: 0) }.sorted { $0.size > $1.size }.prefix(6).map { $0 } }
 private func directorySize(_ url: URL) -> Int64 { guard let enumerator = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey], options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return 0 }; var size: Int64 = 0; for case let item as URL in enumerator { let values = try? item.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]); if values?.isRegularFile == true { size += Int64(values?.fileSize ?? 0) } }; return size }
 private func thermalLabel() -> String { switch ProcessInfo.processInfo.thermalState { case .nominal: "Nominal"; case .fair: "Fair"; case .serious: "Serious"; case .critical: "Critical"; @unknown default: "Unknown" } }
+private func thermalIsConstrained() -> Bool { switch ProcessInfo.processInfo.thermalState { case .serious, .critical: true; default: false } }
 private struct NetworkTotals { var received: UInt64; var sent: UInt64; var interfaces: Int; static let zero = NetworkTotals(received: 0, sent: 0, interfaces: 0) }
 private func networkTotals() -> NetworkTotals { var addresses: UnsafeMutablePointer<ifaddrs>?; guard getifaddrs(&addresses) == 0, let first = addresses else { return .zero }; defer { freeifaddrs(addresses) }; var received: UInt64 = 0, sent: UInt64 = 0, interfaces = 0; var cursor: UnsafeMutablePointer<ifaddrs>? = first; while let item = cursor { let interface = item.pointee; let flags = Int32(interface.ifa_flags); if flags & IFF_LOOPBACK == 0, flags & IFF_UP != 0, let data = interface.ifa_data?.assumingMemoryBound(to: if_data.self) { received += UInt64(data.pointee.ifi_ibytes); sent += UInt64(data.pointee.ifi_obytes); interfaces += 1 }; cursor = interface.ifa_next }; return NetworkTotals(received: received, sent: sent, interfaces: interfaces) }
 private func applyBattery(to snapshot: inout SystemSnapshot) { guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(), let sources = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef], let source = sources.first, let details = IOPSGetPowerSourceDescription(info, source)?.takeUnretainedValue() as? [String: Any] else { snapshot.batteryDetail = "No battery detected"; return }; let current = (details[kIOPSCurrentCapacityKey] as? NSNumber)?.doubleValue ?? 0; let max = (details[kIOPSMaxCapacityKey] as? NSNumber)?.doubleValue ?? 100; snapshot.batteryLevel = max > 0 ? current / max * 100 : 0; snapshot.powerSource = (details[kIOPSPowerSourceStateKey] as? String) ?? "Battery"; snapshot.batteryDetail = "\(snapshot.batteryLevel.formatted(.number.precision(.fractionLength(0))))% charged"; snapshot.batteryHealth = (details["BatteryHealth"] as? NSNumber)?.doubleValue; snapshot.batteryCycles = (details["Cycle Count"] as? NSNumber)?.intValue }

@@ -2,6 +2,7 @@ import SwiftUI
 import Combine
 import Darwin
 import IOKit.ps
+import AppKit
 
 @main
 struct JoesMacMonitorApp: App {
@@ -27,11 +28,11 @@ private struct MonitorWindow: View {
         } detail: {
             Group {
                 switch selection {
-                case .overview: OverviewView(snapshot: store.snapshot, history: store.history, range: $range)
+                case .overview: OverviewView(snapshot: store.snapshot, history: store.history, range: $range, chooseFolder: store.chooseFolderForAnalysis)
                 case .cpu: CPUView(snapshot: store.snapshot, history: store.history, range: $range)
                 case .network: NetworkView(snapshot: store.snapshot, history: store.history, range: $range)
                 case .power: PowerView(snapshot: store.snapshot)
-                case .storage: StorageView(snapshot: store.snapshot)
+                case .storage: StorageView(snapshot: store.snapshot, chooseFolder: store.chooseFolderForAnalysis)
                 }
             }
             .padding(24)
@@ -164,6 +165,7 @@ private struct OverviewView: View {
     let snapshot: SystemSnapshot
     let history: [Double]
     @Binding var range: TimeRange
+    let chooseFolder: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -176,7 +178,7 @@ private struct OverviewView: View {
             }
             HStack(alignment: .top, spacing: 12) {
                 RunningAppsPanel(apps: snapshot.runningApps)
-                FolderPanel(folders: snapshot.folders)
+                FolderPanel(folders: snapshot.folders, chooseFolder: chooseFolder)
             }
         }
     }
@@ -248,6 +250,7 @@ private struct PowerView: View {
 
 private struct StorageView: View {
     let snapshot: SystemSnapshot
+    let chooseFolder: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             PageHeader(title: "Storage", subtitle: "A practical map of your disk", range: .constant(.live))
@@ -267,7 +270,7 @@ private struct StorageView: View {
             }
             .padding(20)
             .background(.background.secondary, in: RoundedRectangle(cornerRadius: 14))
-            FolderPanel(folders: snapshot.folders)
+            FolderPanel(folders: snapshot.folders, chooseFolder: chooseFolder)
             SystemLink(title: "Open Storage Management", icon: "externaldrive", url: "x-apple.systempreferences:com.apple.settings.Storage")
         }
     }
@@ -329,7 +332,47 @@ private struct MetricTile: View {
 
 private struct DetailTile: View { let title: String, value: String, icon: String; var body: some View { VStack(alignment: .leading, spacing: 9) { Image(systemName: icon).foregroundStyle(.blue); Text(title).font(.caption).foregroundStyle(.secondary); Text(value).font(.title3.weight(.semibold)).monospacedDigit() }.frame(maxWidth: .infinity, alignment: .leading).padding(16).background(.background, in: RoundedRectangle(cornerRadius: 14)) } }
 private struct RunningAppsPanel: View { let apps: [String]; var body: some View { VStack(alignment: .leading, spacing: 7) { Label("Running apps", systemImage: "app.badge").font(.headline); ForEach(apps.prefix(5), id: \.self) { app in HStack { Image(systemName: "app.dashed").foregroundStyle(.blue); Text(app); Spacer() }.font(.subheadline).padding(.vertical, 2) } }.frame(maxWidth: .infinity, alignment: .leading).padding(16).background(.background, in: RoundedRectangle(cornerRadius: 14)) } }
-private struct FolderPanel: View { let folders: [FolderUsage]; var body: some View { VStack(alignment: .leading, spacing: 8) { Label("Largest folders", systemImage: "folder").font(.headline); ForEach(folders) { folder in HStack { Image(systemName: "folder.fill").foregroundStyle(folder.color); Text(folder.name); Spacer(); Text(folder.size.formatted(.byteCount(style: .file))).foregroundStyle(.secondary).monospacedDigit() }.font(.subheadline).padding(.vertical, 2) } }.frame(maxWidth: .infinity, alignment: .leading).padding(16).background(.background, in: RoundedRectangle(cornerRadius: 14)) } }
+private struct FolderPanel: View {
+    let folders: [FolderUsage]
+    let chooseFolder: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Folder analysis", systemImage: "folder").font(.headline)
+            if folders.isEmpty {
+                Text("No folders are scanned automatically.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Text("Choose one folder when you want to inspect its immediate contents.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("Choose a folder…", action: chooseFolder)
+                    .buttonStyle(.bordered)
+                    .padding(.top, 4)
+            } else {
+                ForEach(folders) { folder in
+                    HStack {
+                        Image(systemName: "folder.fill").foregroundStyle(folder.color)
+                        Text(folder.name)
+                        Spacer()
+                        Text(folder.size.formatted(.byteCount(style: .file)))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    .font(.subheadline)
+                    .padding(.vertical, 2)
+                }
+                Button("Choose another folder…", action: chooseFolder)
+                    .buttonStyle(.borderless)
+                    .font(.caption)
+                    .padding(.top, 4)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(.background, in: RoundedRectangle(cornerRadius: 14))
+    }
+}
 private struct Reading: View { let title: String, value: String, icon: String; var body: some View { HStack { Label(title, systemImage: icon).foregroundStyle(.secondary); Spacer(); Text(value).fontWeight(.medium) }.padding(.vertical, 13).overlay(alignment: .bottom) { Divider() } } }
 private struct SystemLink: View { let title: String, icon: String, url: String; var body: some View { Button { if let url = URL(string: url) { NSWorkspace.shared.open(url) } } label: { Label(title, systemImage: icon) }.buttonStyle(.bordered) } }
 
@@ -345,14 +388,34 @@ private final class MonitorStore: ObservableObject {
     private var timer: AnyCancellable?
     private var lastNetwork = NetworkTotals.zero
     private var lastDate = Date()
+    private var selectedFolderUsage: [FolderUsage] = []
 
     func start() { guard timer == nil else { return }; refresh(); timer = Timer.publish(every: 2, on: .main, in: .common).autoconnect().sink { [weak self] _ in self?.refresh() } }
     private func refresh() {
         let now = Date(); let totals = networkTotals(); let elapsed = max(now.timeIntervalSince(lastDate), 0.1)
         let down = max(0, Int64(Double(totals.received - lastNetwork.received) / elapsed)); let up = max(0, Int64(Double(totals.sent - lastNetwork.sent) / elapsed))
         lastNetwork = totals; lastDate = now
-        var next = SystemSnapshot(); next.cpuUsage = cpuLoad(); next.totalMemory = ProcessInfo.processInfo.physicalMemory; next.usedMemory = usedMemory(); next.memoryFraction = Double(next.usedMemory) / Double(max(next.totalMemory, 1)); next.activeProcessors = ProcessInfo.processInfo.activeProcessorCount; next.thermalState = thermalLabel(); next.isThermallyConstrained = ProcessInfo.processInfo.thermalState != .nominal; next.freeStorage = freeStorage(); next.storageUsedFraction = storageUsedFraction(free: next.freeStorage); next.downloadPerSecond = down; next.uploadPerSecond = up; next.networkInterfaces = totals.interfaces; next.runningApps = NSWorkspace.shared.runningApplications.compactMap(\.localizedName).sorted().prefix(12).map { $0 }; next.folders = folderUsage(free: next.freeStorage); applyBattery(to: &next); snapshot = next
+        var next = SystemSnapshot(); next.cpuUsage = cpuLoad(); next.totalMemory = ProcessInfo.processInfo.physicalMemory; next.usedMemory = usedMemory(); next.memoryFraction = Double(next.usedMemory) / Double(max(next.totalMemory, 1)); next.activeProcessors = ProcessInfo.processInfo.activeProcessorCount; next.thermalState = thermalLabel(); next.isThermallyConstrained = ProcessInfo.processInfo.thermalState != .nominal; next.freeStorage = freeStorage(); next.storageUsedFraction = storageUsedFraction(free: next.freeStorage); next.downloadPerSecond = down; next.uploadPerSecond = up; next.networkInterfaces = totals.interfaces; next.runningApps = NSWorkspace.shared.runningApplications.compactMap(\.localizedName).sorted().prefix(12).map { $0 }; next.folders = selectedFolderUsage; applyBattery(to: &next); snapshot = next
         history.removeFirst(); history.append(next.cpuUsage)
+    }
+
+    func chooseFolderForAnalysis() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose a folder to analyze"
+        panel.message = "Joe’s Mac Monitor reads only the folder you choose."
+        panel.prompt = "Analyze folder"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let selectedURL = panel.url else { return }
+
+        Task.detached { [weak self] in
+            let usage = childFolderUsage(at: selectedURL)
+            await MainActor.run {
+                self?.selectedFolderUsage = usage
+                self?.refresh()
+            }
+        }
     }
 }
 
@@ -360,7 +423,7 @@ private func cpuLoad() -> Double { var info = host_cpu_load_info_data_t(); var c
 private func usedMemory() -> UInt64 { var pageSize: vm_size_t = 0; host_page_size(mach_host_self(), &pageSize); var stats = vm_statistics64_data_t(); var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.size / MemoryLayout<integer_t>.size); let result = withUnsafeMutablePointer(to: &stats) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count) } }; guard result == KERN_SUCCESS else { return 0 }; return UInt64(stats.active_count + stats.wire_count + stats.compressor_page_count) * UInt64(pageSize) }
 private func freeStorage() -> Int64 { let values = try? FileManager.default.attributesOfFileSystem(forPath: "/"); return (values?[.systemFreeSize] as? NSNumber)?.int64Value ?? 0 }
 private func storageUsedFraction(free: Int64) -> Double { let values = try? FileManager.default.attributesOfFileSystem(forPath: "/"); let total = (values?[.systemSize] as? NSNumber)?.int64Value ?? 1; return Double(total - free) / Double(total) }
-private func folderUsage(free: Int64) -> [FolderUsage] { let home = FileManager.default.homeDirectoryForCurrentUser; let entries: [(String, URL, Color)] = [("Applications", home.appendingPathComponent("Applications"), .purple), ("Documents", home.appendingPathComponent("Documents"), .blue), ("Library", home.appendingPathComponent("Library"), .mint)]; let sizes = entries.map { (name, url, color) in (name, directorySize(url), color) }; let total = max(sizes.reduce(Int64(0)) { $0 + $1.1 } + max(free, 0), 1); return sizes.map { FolderUsage(name: $0.0, size: $0.1, color: $0.2, fraction: CGFloat(Double($0.1) / Double(total))) } }
+private func childFolderUsage(at root: URL) -> [FolderUsage] { let colors: [Color] = [.purple, .blue, .mint, .orange, .pink, .teal]; let urls = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []; return urls.enumerated().compactMap { index, url in let values = try? url.resourceValues(forKeys: [.isDirectoryKey]); guard values?.isDirectory == true else { return nil }; let size = directorySize(url); return FolderUsage(name: url.lastPathComponent, size: size, color: colors[index % colors.count], fraction: 0) }.sorted { $0.size > $1.size }.prefix(6).map { $0 } }
 private func directorySize(_ url: URL) -> Int64 { guard let enumerator = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey], options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return 0 }; var size: Int64 = 0; for case let item as URL in enumerator { let values = try? item.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]); if values?.isRegularFile == true { size += Int64(values?.fileSize ?? 0) } }; return size }
 private func thermalLabel() -> String { switch ProcessInfo.processInfo.thermalState { case .nominal: "Nominal"; case .fair: "Fair"; case .serious: "Serious"; case .critical: "Critical"; @unknown default: "Unknown" } }
 private struct NetworkTotals { var received: UInt64; var sent: UInt64; var interfaces: Int; static let zero = NetworkTotals(received: 0, sent: 0, interfaces: 0) }

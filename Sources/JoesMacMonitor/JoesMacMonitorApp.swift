@@ -5,6 +5,9 @@ import Darwin
 import IOKit
 import IOKit.ps
 import AppKit
+#if canImport(FoundationModels)
+import FoundationModels
+#endif
 
 @main
 struct JoesMacMonitorApp: App {
@@ -29,16 +32,18 @@ private struct MonitorWindow: View {
                 .navigationSplitViewColumnWidth(min: 205, ideal: 220, max: 240)
         } detail: {
             ZStack(alignment: .topLeading) {
+            ScrollView {
             Group {
                 switch selection {
                 case .overview: OverviewView(snapshot: store.snapshot, history: store.cpuHistory, range: $range, chooseFolder: store.chooseFolderForAnalysis, selectSection: { selection = $0 })
                 case .cpu: CPUView(snapshot: store.snapshot, history: store.cpuHistory, range: $range)
                 case .network: NetworkView(snapshot: store.snapshot, history: store.networkHistory, range: $range)
-                case .power: PowerView(snapshot: store.snapshot, history: store.temperatureHistory, range: $range)
+                case .power: PowerView(snapshot: store.snapshot, cpuHistory: store.cpuTemperatureHistory, range: $range)
                 case .storage: StorageView(snapshot: store.snapshot, chooseFolder: store.chooseFolderForAnalysis)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
             }
             .padding(24)
             .background(Color(nsColor: .windowBackgroundColor))
@@ -170,27 +175,106 @@ private struct PageHeader: View {
     }
 }
 
+private struct ResourceRow: View {
+    let title: String, value: String, detail: String, icon: String, tint: Color
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 13) {
+                Image(systemName: icon).foregroundStyle(tint).frame(width: 22)
+                VStack(alignment: .leading, spacing: 2) { Text(title).fontWeight(.medium); Text(detail).font(.caption).foregroundStyle(.secondary) }
+                Spacer()
+                Text(value).font(.headline).monospacedDigit()
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 12)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Open \(title) details")
+    }
+}
+
+@MainActor
+private final class MonitorBriefing: ObservableObject {
+    @Published var text = "Reading your Mac…"
+    @Published var state = "Local analysis"
+    @Published var isGenerating = false
+    private var lastGenerated = Date.distantPast
+
+    func refresh(for snapshot: SystemSnapshot) {
+        guard snapshot.hasLoaded else { return }
+        let fallback = localBriefing(snapshot)
+        guard !isGenerating, Date().timeIntervalSince(lastGenerated) > 45 else { return }
+        text = fallback
+        lastGenerated = Date()
+        #if canImport(FoundationModels)
+        if #available(macOS 26.0, *), SystemLanguageModel.default.isAvailable {
+            isGenerating = true
+            state = "On-device Apple Intelligence"
+            let context = "CPU \(snapshot.cpuUsage.formatted(.number.precision(.fractionLength(1)))) percent; memory \(snapshot.usedMemory.formatted(.byteCount(style: .memory))) of \(snapshot.totalMemory.formatted(.byteCount(style: .memory))); receive \(snapshot.downloadPerSecond.formatted(.byteCount(style: .file))) per second; available disk \(snapshot.freeStorage.formatted(.byteCount(style: .file))); thermal state \(snapshot.thermalState); CPU die hotspot \(snapshot.cpuTemperatureMax.map { $0.formatted(.number.precision(.fractionLength(1))) + " C" } ?? "unavailable")."
+            Task { [weak self] in
+                do {
+                    let session = LanguageModelSession(instructions: "You are the concise local analyst for a Mac monitor. Summarize the supplied telemetry in at most two plain sentences. State only evidence in the telemetry. Identify one actionable concern only if it exists; do not invent causes, alarms, temperatures, processes, or advice.")
+                    let response = try await session.respond(to: context)
+                    self?.text = response.content
+                } catch {
+                    self?.text = fallback
+                    self?.state = "Local analysis"
+                }
+                self?.isGenerating = false
+            }
+        }
+        #endif
+    }
+}
+
+private func localBriefing(_ snapshot: SystemSnapshot) -> String {
+    if snapshot.isThermallyConstrained { return "Thermal pressure is limiting performance. Reduce sustained workload or improve airflow before continuing intensive work." }
+    if snapshot.cpuUsage > 85 { return "CPU use is high right now at \(snapshot.cpuUsage.formatted(.number.precision(.fractionLength(0))))%. Open CPU & Memory to identify the active process." }
+    if snapshot.storageUsedFraction > 0.9 { return "Startup disk space is low. \(snapshot.freeStorage.formatted(.byteCount(style: .file))) remains available." }
+    if snapshot.memoryFraction > 0.85 { return "Memory use is \((snapshot.memoryFraction * 100).formatted(.number.precision(.fractionLength(0))))% of physical memory. Check CPU & Memory for the largest process." }
+    return "Your Mac is operating normally. CPU, memory, network, storage, and thermal state are within the current thresholds."
+}
+
+private struct BriefingPanel: View {
+    let text: String, state: String, isGenerating: Bool
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "sparkles").foregroundStyle(.blue).padding(.top, 2)
+            VStack(alignment: .leading, spacing: 4) { HStack { Text("Mac briefing").font(.headline); Spacer(); if isGenerating { ProgressView().controlSize(.small) } }; Text(text).font(.subheadline); Text(state).font(.caption).foregroundStyle(.secondary) }
+        }
+        .padding(16)
+        .background(.background, in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
 private struct OverviewView: View {
     let snapshot: SystemSnapshot
     let history: [TimeSample]
     @Binding var range: TimeRange
     let chooseFolder: () -> Void
     let selectSection: (MonitorSection) -> Void
+    @StateObject private var briefing = MonitorBriefing()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            PageHeader(title: "Overview", subtitle: "MacBook Pro · live system activity", range: $range)
-            ActivityField(history: history, cpu: snapshot.cpuUsage, memory: snapshot.memoryFraction, range: range)
-            HStack(spacing: 12) {
-                MetricTile(title: "CPU", value: snapshot.cpuUsage, unit: "%", detail: "\(snapshot.activeProcessors) active cores", icon: "cpu", color: .blue, action: { selectSection(.cpu) })
-                MetricTile(title: "Battery health", value: snapshot.batteryHealth ?? 0, unit: "%", detail: snapshot.batteryDetail, icon: "battery.75percent", color: .orange, unavailable: snapshot.batteryHealth == nil, action: { selectSection(.power) })
-                MetricTile(title: "Storage", value: snapshot.storageUsedFraction * 100, unit: "%", detail: snapshot.freeStorage.formatted(.byteCount(style: .file)), icon: "internaldrive", color: .purple, suffix: " free", action: { selectSection(.storage) })
+            PageHeader(title: "Overview", subtitle: "What needs your attention right now", range: nil)
+            BriefingPanel(text: briefing.text, state: briefing.state, isGenerating: briefing.isGenerating)
+            VStack(spacing: 0) {
+                ResourceRow(title: "CPU", value: snapshot.cpuUsage.formatted(.number.precision(.fractionLength(1))) + "%", detail: snapshot.hasLoaded ? "\(snapshot.activeProcessors) active cores" : "Reading system…", icon: "cpu", tint: .blue, action: { selectSection(.cpu) })
+                Divider()
+                ResourceRow(title: "Memory", value: snapshot.hasLoaded ? "\(snapshot.usedMemory.formatted(.byteCount(style: .memory))) / \(snapshot.totalMemory.formatted(.byteCount(style: .memory)))" : "—", detail: "Memory in use", icon: "memorychip", tint: .indigo, action: { selectSection(.cpu) })
+                Divider()
+                ResourceRow(title: "Network", value: snapshot.hasLoaded ? snapshot.downloadPerSecond.formatted(.byteCount(style: .file)) + "/s" : "—", detail: "Receiving now", icon: "arrow.down.arrow.up", tint: .mint, action: { selectSection(.network) })
+                Divider()
+                ResourceRow(title: "Power", value: snapshot.batteryLevel > 0 ? snapshot.batteryLevel.formatted(.number.precision(.fractionLength(0))) + "%" : "—", detail: snapshot.batteryDetail, icon: "battery.75percent", tint: .orange, action: { selectSection(.power) })
+                Divider()
+                ResourceRow(title: "Storage", value: snapshot.hasLoaded ? snapshot.freeStorage.formatted(.byteCount(style: .file)) + " available" : "—", detail: "Startup disk", icon: "internaldrive", tint: .teal, action: { selectSection(.storage) })
             }
-            HStack(alignment: .top, spacing: 12) {
-                ProcessPanel(processes: snapshot.processes)
-                FolderPanel(folders: snapshot.folders, chooseFolder: chooseFolder)
-            }
+            .background(.background, in: RoundedRectangle(cornerRadius: 12))
         }
+        .task { briefing.refresh(for: snapshot) }
+        .onChange(of: snapshot.cpuUsage) { _, _ in briefing.refresh(for: snapshot) }
     }
 }
 
@@ -205,7 +289,7 @@ private struct CPUView: View {
             HStack(spacing: 12) {
                 DetailTile(title: "CPU in use", value: "\(snapshot.cpuUsage.formatted(.number.precision(.fractionLength(1))))%", icon: "cpu")
                 DetailTile(title: "Memory used", value: "\(snapshot.usedMemory.formatted(.byteCount(style: .memory))) / \(snapshot.totalMemory.formatted(.byteCount(style: .memory)))", icon: "memorychip")
-                DetailTile(title: "Memory pressure", value: "\((snapshot.memoryFraction * 100).formatted(.number.precision(.fractionLength(0))))%", icon: "server.rack")
+                DetailTile(title: "Memory in use", value: "\((snapshot.memoryFraction * 100).formatted(.number.precision(.fractionLength(0))))%", icon: "server.rack")
             }
             ProcessPanel(processes: snapshot.processes)
         }
@@ -232,7 +316,7 @@ private struct NetworkView: View {
 
 private struct PowerView: View {
     let snapshot: SystemSnapshot
-    let history: [TimeSample]
+    let cpuHistory: [TimeSample]
     @Binding var range: TimeRange
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -250,14 +334,16 @@ private struct PowerView: View {
                 VStack(spacing: 0) {
                     Reading(title: "Battery health", value: snapshot.batteryHealth.map { "\($0.formatted(.number.precision(.fractionLength(0))))%" } ?? "Unavailable", icon: "heart.text.square")
                     Reading(title: "Cycle count", value: snapshot.batteryCycles.map(String.init) ?? "Unavailable", icon: "arrow.triangle.2.circlepath")
+                    Reading(title: "CPU die hotspot", value: snapshot.cpuTemperatureMax.map { "\($0.formatted(.number.precision(.fractionLength(1)))) °C" } ?? "Unavailable", icon: "cpu")
+                    Reading(title: "CPU die average", value: snapshot.cpuTemperatureAverage.map { "\($0.formatted(.number.precision(.fractionLength(1)))) °C" } ?? "Unavailable", icon: "thermometer.medium")
                     Reading(title: "Battery temperature", value: snapshot.batteryTemperature.map { "\($0.formatted(.number.precision(.fractionLength(1)))) °C" } ?? "Unavailable", icon: "thermometer.variable")
                     Reading(title: "Thermal state", value: snapshot.thermalState, icon: "thermometer.medium")
                     Reading(title: "Power source", value: snapshot.powerSource, icon: "bolt.batteryblock")
                 }
                 .frame(maxWidth: 410)
             }
-            TemperatureField(history: history, current: snapshot.batteryTemperature, range: range)
-            Text("CPU, GPU and disk sensor temperatures are not available through macOS’s public APIs. Battery temperature is shown when your Mac reports it.")
+            TemperatureField(history: cpuHistory, current: snapshot.cpuTemperatureMax, range: range)
+            Text("CPU die temperature is read from live PMU sensor services when available. Battery temperature is reported separately by the battery controller.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             SystemLink(title: "Open Battery settings", icon: "battery.100.bolt", url: "x-apple.systempreferences:com.apple.Battery-Settings.extension")
@@ -327,8 +413,8 @@ private struct TemperatureField: View {
     let range: TimeRange
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack { VStack(alignment: .leading, spacing: 3) { Text("Battery temperature").font(.headline); Text("Reported by the battery controller").font(.caption).foregroundStyle(.secondary) }; Spacer(); Text(current.map { "\($0.formatted(.number.precision(.fractionLength(1)))) °C" } ?? "Unavailable").font(.headline).monospacedDigit() }
-            TimelineChart(samples: history, range: range, title: "Battery temperature", unit: "°C", color: .orange)
+            HStack { VStack(alignment: .leading, spacing: 3) { Text("CPU die hotspot").font(.headline); Text("Highest live reading across CPU die sensors").font(.caption).foregroundStyle(.secondary) }; Spacer(); Text(current.map { "\($0.formatted(.number.precision(.fractionLength(1)))) °C" } ?? "Unavailable").font(.headline).monospacedDigit() }
+            TimelineChart(samples: history, range: range, title: "CPU die hotspot", unit: "°C", color: .orange)
         }
         .padding(19)
         .background(.background, in: RoundedRectangle(cornerRadius: 14))
@@ -503,7 +589,7 @@ private func graphPoints(_ values: [Double], size: CGSize) -> [CGPoint] { values
 private struct FolderUsage: Identifiable { let name: String; let size: Int64; let color: Color; let fraction: CGFloat; var id: String { name } }
 private struct TimeSample: Identifiable { let date: Date; let value: Double; var id: Date { date } }
 private struct ProcessInfoRow: Identifiable { let pid: Int; let name: String; let cpu: Double; let memory: Int64; var id: Int { pid } }
-private struct SystemSnapshot { var cpuUsage = 0.0; var memoryFraction = 0.0; var usedMemory: UInt64 = 0; var totalMemory: UInt64 = 0; var activeProcessors = 0; var batteryLevel = 0.0; var batteryHealth: Double?; var batteryCycles: Int?; var batteryTemperature: Double?; var batteryDetail = "Battery unavailable"; var powerSource = "Unavailable"; var thermalState = "Nominal"; var isThermallyConstrained = false; var freeStorage: Int64 = 0; var storageUsedFraction = 0.0; var downloadPerSecond: Int64 = 0; var uploadPerSecond: Int64 = 0; var networkInterfaces = 0; var processes: [ProcessInfoRow] = []; var folders: [FolderUsage] = [] }
+private struct SystemSnapshot { var hasLoaded = false; var cpuUsage = 0.0; var memoryFraction = 0.0; var usedMemory: UInt64 = 0; var totalMemory: UInt64 = 0; var activeProcessors = 0; var cpuTemperatureMax: Double?; var cpuTemperatureAverage: Double?; var batteryLevel = 0.0; var batteryHealth: Double?; var batteryCycles: Int?; var batteryTemperature: Double?; var batteryDetail = "Battery unavailable"; var powerSource = "Unavailable"; var thermalState = "Nominal"; var isThermallyConstrained = false; var freeStorage: Int64 = 0; var storageUsedFraction = 0.0; var downloadPerSecond: Int64 = 0; var uploadPerSecond: Int64 = 0; var networkInterfaces = 0; var processes: [ProcessInfoRow] = []; var folders: [FolderUsage] = [] }
 
 @MainActor
 private final class MonitorStore: ObservableObject {
@@ -511,36 +597,58 @@ private final class MonitorStore: ObservableObject {
     @Published var cpuHistory: [TimeSample] = []
     @Published var networkHistory: [TimeSample] = []
     @Published var temperatureHistory: [TimeSample] = []
+    @Published var cpuTemperatureHistory: [TimeSample] = []
     private var timer: AnyCancellable?
     private var lastNetwork = NetworkTotals.zero
     private var lastCPU: CPUTicks?
     private var lastDate = Date()
     private var selectedFolderUsage: [FolderUsage] = []
     private var isLoadingProcesses = false
+    private var lastProcessRefresh = Date.distantPast
+    private var hasNetworkBaseline = false
+    private var isLoadingTemperature = false
 
     func start() { guard timer == nil else { return }; refresh(); timer = Timer.publish(every: 2, on: .main, in: .common).autoconnect().sink { [weak self] _ in self?.refresh() } }
     private func refresh() {
         let now = Date(); let totals = networkTotals(); let elapsed = max(now.timeIntervalSince(lastDate), 0.1)
-        let down = max(0, Int64(Double(totals.received - lastNetwork.received) / elapsed)); let up = max(0, Int64(Double(totals.sent - lastNetwork.sent) / elapsed))
+        let down = hasNetworkBaseline ? max(0, Int64(Double(totals.received - lastNetwork.received) / elapsed)) : 0; let up = hasNetworkBaseline ? max(0, Int64(Double(totals.sent - lastNetwork.sent) / elapsed)) : 0
+        hasNetworkBaseline = true
         lastNetwork = totals; lastDate = now
         let currentCPU = cpuTicks(); let cpuUsage = cpuUsage(current: currentCPU, previous: lastCPU); lastCPU = currentCPU
-        var next = SystemSnapshot(); next.cpuUsage = cpuUsage; next.totalMemory = ProcessInfo.processInfo.physicalMemory; next.usedMemory = usedMemory(); next.memoryFraction = Double(next.usedMemory) / Double(max(next.totalMemory, 1)); next.activeProcessors = ProcessInfo.processInfo.activeProcessorCount; next.thermalState = thermalLabel(); next.isThermallyConstrained = thermalIsConstrained(); next.freeStorage = freeStorage(); next.storageUsedFraction = storageUsedFraction(free: next.freeStorage); next.downloadPerSecond = down; next.uploadPerSecond = up; next.networkInterfaces = totals.interfaces; next.processes = snapshot.processes; next.folders = selectedFolderUsage; applyBattery(to: &next); snapshot = next
+        var next = SystemSnapshot(); next.hasLoaded = true; next.cpuUsage = cpuUsage; next.totalMemory = ProcessInfo.processInfo.physicalMemory; next.usedMemory = usedMemory(); next.memoryFraction = Double(next.usedMemory) / Double(max(next.totalMemory, 1)); next.activeProcessors = ProcessInfo.processInfo.activeProcessorCount; next.cpuTemperatureMax = snapshot.cpuTemperatureMax; next.cpuTemperatureAverage = snapshot.cpuTemperatureAverage; next.thermalState = thermalLabel(); next.isThermallyConstrained = thermalIsConstrained(); next.freeStorage = freeStorage(); next.storageUsedFraction = storageUsedFraction(free: next.freeStorage); next.downloadPerSecond = down; next.uploadPerSecond = up; next.networkInterfaces = totals.interfaces; next.processes = snapshot.processes; next.folders = selectedFolderUsage; applyBattery(to: &next); snapshot = next
         append(TimeSample(date: now, value: next.cpuUsage), to: &cpuHistory)
         append(TimeSample(date: now, value: Double(down) / 1_000_000), to: &networkHistory)
         if let temperature = next.batteryTemperature { append(TimeSample(date: now, value: temperature), to: &temperatureHistory) }
         refreshProcessesIfNeeded()
+        refreshCPUTemperatureIfNeeded()
     }
 
     private func append(_ sample: TimeSample, to history: inout [TimeSample]) { history.append(sample); let cutoff = Date().addingTimeInterval(-86_400); history.removeAll { $0.date < cutoff } }
     private func refreshProcessesIfNeeded() {
-        guard !isLoadingProcesses else { return }
+        guard !isLoadingProcesses, Date().timeIntervalSince(lastProcessRefresh) >= 5 else { return }
         isLoadingProcesses = true
+        lastProcessRefresh = Date()
         Task.detached { [weak self] in
             let processes = runningProcesses()
             await MainActor.run {
                 guard let self else { return }
                 self.snapshot.processes = processes
                 self.isLoadingProcesses = false
+            }
+        }
+    }
+
+    private func refreshCPUTemperatureIfNeeded() {
+        guard !isLoadingTemperature else { return }
+        isLoadingTemperature = true
+        Task.detached { [weak self] in
+            let readings = cpuDieTemperatures()
+            await MainActor.run {
+                guard let self else { return }
+                self.snapshot.cpuTemperatureMax = readings.max()
+                self.snapshot.cpuTemperatureAverage = readings.isEmpty ? nil : readings.reduce(0, +) / Double(readings.count)
+                if let maximum = self.snapshot.cpuTemperatureMax { self.append(TimeSample(date: Date(), value: maximum), to: &self.cpuTemperatureHistory) }
+                self.isLoadingTemperature = false
             }
         }
     }
@@ -593,7 +701,33 @@ private func runningProcesses() -> [ProcessInfoRow] {
         return ProcessInfoRow(pid: pid, name: name.isEmpty ? path : name, cpu: cpu, memory: rssKB * 1024)
     }
 }
-private func networkTotals() -> NetworkTotals { var addresses: UnsafeMutablePointer<ifaddrs>?; guard getifaddrs(&addresses) == 0, let first = addresses else { return .zero }; defer { freeifaddrs(addresses) }; var received: UInt64 = 0, sent: UInt64 = 0, interfaces = 0; var cursor: UnsafeMutablePointer<ifaddrs>? = first; while let item = cursor { let interface = item.pointee; let flags = Int32(interface.ifa_flags); if flags & IFF_LOOPBACK == 0, flags & IFF_UP != 0, let data = interface.ifa_data?.assumingMemoryBound(to: if_data.self) { received += UInt64(data.pointee.ifi_ibytes); sent += UInt64(data.pointee.ifi_obytes); interfaces += 1 }; cursor = interface.ifa_next }; return NetworkTotals(received: received, sent: sent, interfaces: interfaces) }
+private func networkTotals() -> NetworkTotals { var addresses: UnsafeMutablePointer<ifaddrs>?; guard getifaddrs(&addresses) == 0, let first = addresses else { return .zero }; defer { freeifaddrs(addresses) }; var received: UInt64 = 0, sent: UInt64 = 0, names = Set<String>(); var cursor: UnsafeMutablePointer<ifaddrs>? = first; while let item = cursor { let interface = item.pointee; let flags = Int32(interface.ifa_flags); if interface.ifa_addr?.pointee.sa_family == UInt8(AF_LINK), flags & IFF_LOOPBACK == 0, flags & IFF_UP != 0, let data = interface.ifa_data?.assumingMemoryBound(to: if_data.self) { received += UInt64(data.pointee.ifi_ibytes); sent += UInt64(data.pointee.ifi_obytes); names.insert(String(cString: interface.ifa_name)) }; cursor = interface.ifa_next }; return NetworkTotals(received: received, sent: sent, interfaces: names.count) }
+private typealias IOHIDEventSystemClientRef = OpaquePointer
+private typealias IOHIDServiceClientRef = OpaquePointer
+private typealias IOHIDEventRef = OpaquePointer
+@_silgen_name("IOHIDEventSystemClientCreate") private func IOHIDEventSystemClientCreate(_ allocator: CFAllocator?) -> IOHIDEventSystemClientRef?
+@_silgen_name("IOHIDEventSystemClientSetMatching") private func IOHIDEventSystemClientSetMatching(_ client: IOHIDEventSystemClientRef, _ matching: CFDictionary) -> Int32
+@_silgen_name("IOHIDEventSystemClientCopyServices") private func IOHIDEventSystemClientCopyServices(_ client: IOHIDEventSystemClientRef) -> Unmanaged<CFArray>?
+@_silgen_name("IOHIDServiceClientCopyEvent") private func IOHIDServiceClientCopyEvent(_ service: IOHIDServiceClientRef, _ type: UInt32, _ options: Int32, _ timestamp: UInt64) -> IOHIDEventRef?
+@_silgen_name("IOHIDEventGetFloatValue") private func IOHIDEventGetFloatValue(_ event: IOHIDEventRef, _ field: Int32) -> Double
+@_silgen_name("IOHIDServiceClientCopyProperty") private func IOHIDServiceClientCopyProperty(_ service: IOHIDServiceClientRef, _ key: CFString) -> Unmanaged<CFTypeRef>?
+private func releaseHIDObject(_ pointer: OpaquePointer) { Unmanaged<AnyObject>.fromOpaque(UnsafeRawPointer(pointer)).release() }
+private func cpuDieTemperatures() -> [Double] {
+    guard let client = IOHIDEventSystemClientCreate(kCFAllocatorDefault) else { return [] }
+    defer { releaseHIDObject(client) }
+    _ = IOHIDEventSystemClientSetMatching(client, ["PrimaryUsagePage": 0xff00, "PrimaryUsage": 5] as CFDictionary)
+    guard let services = IOHIDEventSystemClientCopyServices(client)?.takeRetainedValue() else { return [] }
+    let readings: [Double] = (0..<CFArrayGetCount(services)).compactMap { index in
+        guard let pointer = CFArrayGetValueAtIndex(services, index) else { return nil }
+        let service = OpaquePointer(pointer)
+        let name = IOHIDServiceClientCopyProperty(service, "Product" as CFString)?.takeRetainedValue() as? String ?? ""
+        guard name.localizedCaseInsensitiveContains("tdie"), let event = IOHIDServiceClientCopyEvent(service, 15, 0, 0) else { return nil }
+        defer { releaseHIDObject(event) }
+        let temperature = IOHIDEventGetFloatValue(event, 15 << 16)
+        return (0...150).contains(temperature) ? temperature : nil
+    }
+    return readings
+}
 private func applyBattery(to snapshot: inout SystemSnapshot) { guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(), let sources = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef], let source = sources.first, let details = IOPSGetPowerSourceDescription(info, source)?.takeUnretainedValue() as? [String: Any] else { snapshot.batteryDetail = "No battery detected"; return }; let current = (details[kIOPSCurrentCapacityKey] as? NSNumber)?.doubleValue ?? 0; let max = (details[kIOPSMaxCapacityKey] as? NSNumber)?.doubleValue ?? 100; snapshot.batteryLevel = max > 0 ? current / max * 100 : 0; snapshot.powerSource = (details[kIOPSPowerSourceStateKey] as? String) ?? "Battery"; snapshot.batteryDetail = "\(snapshot.batteryLevel.formatted(.number.precision(.fractionLength(0))))% charged"; if let battery = smartBatteryDetails() { let design = battery.designCapacity; let maximum = battery.maximumCapacity; snapshot.batteryHealth = design > 0 && maximum > 0 ? min(100, maximum / design * 100) : nil; snapshot.batteryCycles = battery.cycleCount; snapshot.batteryTemperature = battery.temperature } }
 private struct SmartBatteryDetails { let designCapacity: Double; let maximumCapacity: Double; let cycleCount: Int?; let temperature: Double? }
 private func smartBatteryDetails() -> SmartBatteryDetails? { let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery")); guard service != IO_OBJECT_NULL else { return nil }; defer { IOObjectRelease(service) }; func number(_ key: String) -> Double? { (IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber)?.doubleValue }; let temperature = number("Temperature").map { $0 / 100 }; return SmartBatteryDetails(designCapacity: number("DesignCapacity") ?? 0, maximumCapacity: number("AppleRawMaxCapacity") ?? number("MaxCapacity") ?? 0, cycleCount: number("CycleCount").map(Int.init), temperature: temperature) }

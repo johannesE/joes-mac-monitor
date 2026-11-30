@@ -317,16 +317,63 @@ private struct ThermalView: View {
     @Binding var range: TimeRange
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            PageHeader(title: "Thermals", subtitle: "CPU die temperature and system thermal pressure", range: $range, oldestSample: cpuHistory.first?.date)
+            PageHeader(title: "Thermals", subtitle: "Live temperature, cooling response, and thermal pressure", range: $range, oldestSample: cpuHistory.first?.date)
+            ThermalStatusPanel(snapshot: snapshot)
             HStack(spacing: 12) {
                 DetailTile(title: "CPU temperature", value: snapshot.cpuTemperatureMax.map { "\($0.formatted(.number.precision(.fractionLength(1)))) °C" } ?? "Unavailable", icon: "cpu")
                 DetailTile(title: "CPU sensor average", value: snapshot.cpuTemperatureAverage.map { "\($0.formatted(.number.precision(.fractionLength(1)))) °C" } ?? "Unavailable", icon: "thermometer.medium")
-                DetailTile(title: "Thermal state", value: snapshot.thermalState, icon: "thermometer.variable")
+                DetailTile(title: "Cooling load", value: snapshot.fanLoad.map { "\($0.formatted(.number.precision(.fractionLength(0))))%" } ?? "Unavailable", icon: "fan")
             }
             TemperatureField(history: cpuHistory, current: snapshot.cpuTemperatureMax, range: range)
-            Reading(title: "Fan speed", value: snapshot.fanDisplay, icon: "fan")
-            Text("CPU temperature uses the hottest available CPU sensor. Fan speed is shown as a percentage of its reported maximum and RPM when macOS exposes the sensor; battery temperature remains in Power.").font(.caption).foregroundStyle(.secondary)
+            FanPanel(fans: snapshot.fans)
+            Text("Temperature uses the hottest available CPU sensor. Fan percentages are measured against each fan’s hardware-reported maximum; battery temperature remains in Power.").font(.caption).foregroundStyle(.secondary)
         }
+    }
+}
+
+private struct ThermalStatusPanel: View {
+    let snapshot: SystemSnapshot
+    private var color: Color { snapshot.isThermallyConstrained ? .orange : snapshot.thermalState == "Elevated temperature" ? .yellow : .green }
+    private var detail: String {
+        if snapshot.isThermallyConstrained { return "macOS is reducing performance to manage heat." }
+        if snapshot.thermalState == "Elevated temperature" { return "Cooling is active; macOS has not reported a performance warning." }
+        return "macOS has not reported thermal pressure." }
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: snapshot.isThermallyConstrained ? "thermometer.high" : "checkmark.shield.fill")
+                .font(.title2).foregroundStyle(color)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(snapshot.thermalState).font(.headline)
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if let load = snapshot.fanLoad { Text("Fans \(load.formatted(.number.precision(.fractionLength(0))))%").font(.subheadline.weight(.semibold)).monospacedDigit().foregroundStyle(color) }
+        }
+        .padding(16)
+        .background(color.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
+    }
+}
+
+private struct FanPanel: View {
+    let fans: [FanReading]
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack { Label("Cooling response", systemImage: "fan").font(.headline); Spacer(); Text(fans.isEmpty ? "Unavailable" : "\(fans.count) fans").font(.caption).foregroundStyle(.secondary) }
+            if fans.isEmpty {
+                Text("Fan tachometers are not available from the system controller.").font(.subheadline).foregroundStyle(.secondary)
+            } else {
+                ForEach(fans) { fan in
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack { Text(fan.name).font(.subheadline.weight(.medium)); Spacer(); Text("\(fan.percent.formatted(.number.precision(.fractionLength(0))))% · \(fan.currentRPM.formatted(.number.precision(.fractionLength(0)))) RPM").font(.subheadline.monospacedDigit()) }
+                        ProgressView(value: fan.percent, total: 100).tint(fan.percent >= 80 ? .orange : .blue)
+                        Text("Maximum \(fan.maximumRPM.formatted(.number.precision(.fractionLength(0)))) RPM").font(.caption).foregroundStyle(.secondary)
+                    }
+                    if fan.id != fans.last?.id { Divider() }
+                }
+            }
+        }
+        .padding(16)
+        .background(.background, in: RoundedRectangle(cornerRadius: 14))
     }
 }
 
@@ -602,10 +649,11 @@ private func graphPoints(_ values: [Double], size: CGSize) -> [CGPoint] { values
 private struct FolderUsage: Identifiable { let name: String; let url: URL; let size: Int64; let color: Color; let fraction: CGFloat; var id: String { url.path } }
 private struct TimeSample: Identifiable { let date: Date; let value: Double; var id: Date { date } }
 private struct NetworkSample: Identifiable { let date: Date; let received: Double; let sent: Double; var id: Date { date } }
+private struct FanReading: Identifiable { let index: Int; let currentRPM: Double; let maximumRPM: Double; var id: Int { index }; var name: String { "Fan \(index + 1)" }; var percent: Double { min(100, currentRPM / max(maximumRPM, 1) * 100) } }
 private struct ProcessInfoRow: Identifiable { let pid: Int; let name: String; let cpu: Double; let cpuTime: TimeInterval; let energyImpact: Double?; let memory: Int64; var energyImpactSort: Double { energyImpact ?? -1 }; var id: Int { pid } }
 private struct ProcessEnergySample { let nanojoules: UInt64; let date: Date }
 private struct ProcessScan { let processes: [ProcessInfoRow]; let energySamples: [Int: ProcessEnergySample] }
-private struct SystemSnapshot { var hasLoaded = false; var cpuUsage = 0.0; var memoryFraction = 0.0; var usedMemory: UInt64 = 0; var totalMemory: UInt64 = 0; var activeProcessors = 0; var cpuTemperatureMax: Double?; var cpuTemperatureAverage: Double?; var fanSpeedRPM: Double?; var fanMaximumRPM: Double?; var batteryLevel = 0.0; var batteryHealth: Double?; var batteryCycles: Int?; var batteryTemperature: Double?; var batteryDetail = "Battery unavailable"; var powerSource = "Unavailable"; var thermalState = "Nominal"; var isThermallyConstrained = false; var freeStorage: Int64 = 0; var storageUsedFraction = 0.0; var downloadPerSecond: Int64 = 0; var uploadPerSecond: Int64 = 0; var networkInterfaces = 0; var processes: [ProcessInfoRow] = []; var folders: [FolderUsage] = []; var folderRootName: String?; var fanDisplay: String { guard let fanSpeedRPM else { return "Not reported by this Mac" }; let percentage = fanMaximumRPM.map { min(100, fanSpeedRPM / max($0, 1) * 100).formatted(.number.precision(.fractionLength(0))) + "%" } ?? "—"; return "\(percentage) · \(fanSpeedRPM.formatted(.number.precision(.fractionLength(0)))) RPM" } }
+private struct SystemSnapshot { var hasLoaded = false; var cpuUsage = 0.0; var memoryFraction = 0.0; var usedMemory: UInt64 = 0; var totalMemory: UInt64 = 0; var activeProcessors = 0; var cpuTemperatureMax: Double?; var cpuTemperatureAverage: Double?; var fans: [FanReading] = []; var batteryLevel = 0.0; var batteryHealth: Double?; var batteryCycles: Int?; var batteryTemperature: Double?; var batteryDetail = "Battery unavailable"; var powerSource = "Unavailable"; var thermalState = "No thermal pressure"; var isThermallyConstrained = false; var freeStorage: Int64 = 0; var storageUsedFraction = 0.0; var downloadPerSecond: Int64 = 0; var uploadPerSecond: Int64 = 0; var networkInterfaces = 0; var processes: [ProcessInfoRow] = []; var folders: [FolderUsage] = []; var folderRootName: String?; var fanLoad: Double? { guard !fans.isEmpty else { return nil }; return fans.map(\.percent).reduce(0, +) / Double(fans.count) } }
 
 @MainActor
 private final class MonitorStore: ObservableObject {
@@ -624,6 +672,7 @@ private final class MonitorStore: ObservableObject {
     private var lastProcessRefresh = Date.distantPast
     private var hasNetworkBaseline = false
     private var isLoadingTemperature = false
+    private var isLoadingFans = false
     private var processEnergySamples: [Int: ProcessEnergySample] = [:]
 
     func start() { guard timer == nil else { return }; refresh(); timer = Timer.publish(every: 2, on: .main, in: .common).autoconnect().sink { [weak self] _ in self?.refresh() } }
@@ -633,12 +682,13 @@ private final class MonitorStore: ObservableObject {
         hasNetworkBaseline = true
         lastNetwork = totals; lastDate = now
         let currentCPU = cpuTicks(); let cpuUsage = cpuUsage(current: currentCPU, previous: lastCPU); lastCPU = currentCPU
-        var next = SystemSnapshot(); next.hasLoaded = true; next.cpuUsage = cpuUsage; next.totalMemory = ProcessInfo.processInfo.physicalMemory; next.usedMemory = usedMemory(); next.memoryFraction = Double(next.usedMemory) / Double(max(next.totalMemory, 1)); next.activeProcessors = ProcessInfo.processInfo.activeProcessorCount; next.cpuTemperatureMax = snapshot.cpuTemperatureMax; next.cpuTemperatureAverage = snapshot.cpuTemperatureAverage; next.fanSpeedRPM = snapshot.fanSpeedRPM; next.fanMaximumRPM = snapshot.fanMaximumRPM; next.thermalState = thermalLabel(); next.isThermallyConstrained = thermalIsConstrained(); next.freeStorage = freeStorage(); next.storageUsedFraction = storageUsedFraction(free: next.freeStorage); next.downloadPerSecond = down; next.uploadPerSecond = up; next.networkInterfaces = totals.interfaces; next.processes = snapshot.processes; next.folders = selectedFolderUsage; next.folderRootName = selectedFolderURL?.lastPathComponent; applyBattery(to: &next); snapshot = next
+        var next = SystemSnapshot(); next.hasLoaded = true; next.cpuUsage = cpuUsage; next.totalMemory = ProcessInfo.processInfo.physicalMemory; next.usedMemory = usedMemory(); next.memoryFraction = Double(next.usedMemory) / Double(max(next.totalMemory, 1)); next.activeProcessors = ProcessInfo.processInfo.activeProcessorCount; next.cpuTemperatureMax = snapshot.cpuTemperatureMax; next.cpuTemperatureAverage = snapshot.cpuTemperatureAverage; next.fans = snapshot.fans; next.thermalState = thermalLabel(); next.isThermallyConstrained = thermalIsConstrained(); next.freeStorage = freeStorage(); next.storageUsedFraction = storageUsedFraction(free: next.freeStorage); next.downloadPerSecond = down; next.uploadPerSecond = up; next.networkInterfaces = totals.interfaces; next.processes = snapshot.processes; next.folders = selectedFolderUsage; next.folderRootName = selectedFolderURL?.lastPathComponent; applyBattery(to: &next); snapshot = next
         append(TimeSample(date: now, value: next.cpuUsage), to: &cpuHistory)
         append(NetworkSample(date: now, received: Double(down) / 1_000_000, sent: Double(up) / 1_000_000), to: &networkHistory)
         if let temperature = next.batteryTemperature { append(TimeSample(date: now, value: temperature), to: &temperatureHistory) }
         refreshProcessesIfNeeded()
         refreshCPUTemperatureIfNeeded()
+        refreshFansIfNeeded()
     }
 
     private func append(_ sample: TimeSample, to history: inout [TimeSample]) { history.append(sample); let cutoff = Date().addingTimeInterval(-86_400); history.removeAll { $0.date < cutoff } }
@@ -670,6 +720,19 @@ private final class MonitorStore: ObservableObject {
                 self.snapshot.cpuTemperatureAverage = readings.isEmpty ? nil : readings.reduce(0, +) / Double(readings.count)
                 if let maximum = self.snapshot.cpuTemperatureMax { self.append(TimeSample(date: Date(), value: maximum), to: &self.cpuTemperatureHistory) }
                 self.isLoadingTemperature = false
+            }
+        }
+    }
+
+    private func refreshFansIfNeeded() {
+        guard !isLoadingFans else { return }
+        isLoadingFans = true
+        Task.detached { [weak self] in
+            let fans = smcFanReadings()
+            await MainActor.run {
+                guard let self else { return }
+                self.snapshot.fans = fans
+                self.isLoadingFans = false
             }
         }
     }
@@ -709,7 +772,7 @@ private func freeStorage() -> Int64 { let values = try? FileManager.default.attr
 private func storageUsedFraction(free: Int64) -> Double { let values = try? FileManager.default.attributesOfFileSystem(forPath: "/"); let total = (values?[.systemSize] as? NSNumber)?.int64Value ?? 1; return Double(total - free) / Double(total) }
 private func childFolderUsage(at root: URL) -> [FolderUsage] { let colors: [Color] = [.purple, .blue, .mint, .orange, .pink, .teal]; let urls = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []; return urls.enumerated().compactMap { index, url in let values = try? url.resourceValues(forKeys: [.isDirectoryKey]); guard values?.isDirectory == true else { return nil }; let size = directorySize(url); return FolderUsage(name: url.lastPathComponent, url: url, size: size, color: colors[index % colors.count], fraction: 0) }.sorted { $0.size > $1.size }.prefix(6).map { $0 } }
 private func directorySize(_ url: URL) -> Int64 { guard let enumerator = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey], options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return 0 }; var size: Int64 = 0; for case let item as URL in enumerator { let values = try? item.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]); if values?.isRegularFile == true { size += Int64(values?.fileSize ?? 0) } }; return size }
-private func thermalLabel() -> String { switch ProcessInfo.processInfo.thermalState { case .nominal: "Nominal"; case .fair: "Fair"; case .serious: "Serious"; case .critical: "Critical"; @unknown default: "Unknown" } }
+private func thermalLabel() -> String { switch ProcessInfo.processInfo.thermalState { case .nominal: "No thermal pressure"; case .fair: "Elevated temperature"; case .serious: "Serious thermal pressure"; case .critical: "Critical thermal pressure"; @unknown default: "Thermal state unavailable" } }
 private func thermalIsConstrained() -> Bool { switch ProcessInfo.processInfo.thermalState { case .serious, .critical: true; default: false } }
 private struct NetworkTotals { var received: UInt64; var sent: UInt64; var interfaces: Int; static let zero = NetworkTotals(received: 0, sent: 0, interfaces: 0) }
 private func runningProcesses(previousEnergySamples: [Int: ProcessEnergySample]) -> ProcessScan {
@@ -764,6 +827,21 @@ private func formatCPUTime(_ seconds: TimeInterval) -> String {
     let minutes = (total % 3_600) / 60
     let remainingSeconds = total % 60
     return hours > 0 ? "\(hours):\(String(format: "%02d", minutes)):\(String(format: "%02d", remainingSeconds))" : "\(minutes):\(String(format: "%02d", remainingSeconds))"
+}
+private func smcFanReadings() -> [FanReading] {
+    var current = Array(repeating: 0.0, count: 8)
+    var maximum = Array(repeating: 0.0, count: 8)
+    let capacity = current.count
+    let count = current.withUnsafeMutableBufferPointer { currentBuffer in
+        maximum.withUnsafeMutableBufferPointer { maximumBuffer in
+            JMMReadFans(currentBuffer.baseAddress, maximumBuffer.baseAddress, Int32(capacity))
+        }
+    }
+    guard count > 0 else { return [] }
+    return (0..<min(Int(count), current.count)).compactMap { index in
+        guard current[index] > 0, maximum[index] > 0 else { return nil }
+        return FanReading(index: index, currentRPM: current[index], maximumRPM: maximum[index])
+    }
 }
 private func networkTotals() -> NetworkTotals { var addresses: UnsafeMutablePointer<ifaddrs>?; guard getifaddrs(&addresses) == 0, let first = addresses else { return .zero }; defer { freeifaddrs(addresses) }; var received: UInt64 = 0, sent: UInt64 = 0, names = Set<String>(); var cursor: UnsafeMutablePointer<ifaddrs>? = first; while let item = cursor { let interface = item.pointee; let flags = Int32(interface.ifa_flags); if interface.ifa_addr?.pointee.sa_family == UInt8(AF_LINK), flags & IFF_LOOPBACK == 0, flags & IFF_UP != 0, let data = interface.ifa_data?.assumingMemoryBound(to: if_data.self) { received += UInt64(data.pointee.ifi_ibytes); sent += UInt64(data.pointee.ifi_obytes); names.insert(String(cString: interface.ifa_name)) }; cursor = interface.ifa_next }; return NetworkTotals(received: received, sent: sent, interfaces: names.count) }
 private typealias IOHIDEventSystemClientRef = OpaquePointer

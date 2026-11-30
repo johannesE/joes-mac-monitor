@@ -18,6 +18,7 @@ private struct MonitorWindow: View {
     @StateObject private var store = MonitorStore()
     @State private var selection: MonitorSection = .overview
     @State private var range: TimeRange = .live
+    @AppStorage("appearance") private var appearance: Appearance = .system
 
     var body: some View {
         NavigationSplitView {
@@ -37,6 +38,21 @@ private struct MonitorWindow: View {
             .background(Color(nsColor: .windowBackgroundColor))
         }
         .task { store.start() }
+        .preferredColorScheme(appearance.colorScheme)
+        .toolbar {
+            ToolbarItem {
+                Menu {
+                    Picker("Appearance", selection: $appearance) {
+                        ForEach(Appearance.allCases) { option in
+                            Label(option.title, systemImage: option.icon).tag(option)
+                        }
+                    }
+                } label: {
+                    Image(systemName: appearance.icon)
+                }
+                .help("Appearance")
+            }
+        }
     }
 }
 
@@ -57,6 +73,32 @@ private enum MonitorSection: String, CaseIterable, Identifiable {
 private enum TimeRange: String, CaseIterable, Identifiable {
     case live = "Live", hour = "1h", day = "24h"
     var id: String { rawValue }
+}
+
+private enum Appearance: String, CaseIterable, Identifiable {
+    case system, light, dark
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .system: "Use macOS setting"
+        case .light: "Light"
+        case .dark: "Dark"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .system: "circle.lefthalf.filled"
+        case .light: "sun.max"
+        case .dark: "moon.stars"
+        }
+    }
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
 }
 
 private struct Sidebar: View {

@@ -1,11 +1,7 @@
 import SwiftUI
 import Charts
 import Combine
-import Darwin
-import IOKit
-import IOKit.ps
 import AppKit
-import SystemConfiguration
 #if canImport(FoundationModels)
 import FoundationModels
 #endif
@@ -54,26 +50,6 @@ private struct MonitorWindow: View {
     }
 }
 
-private enum MonitorSection: String, CaseIterable, Identifiable {
-    case overview = "Overview", cpu = "CPU & Memory", network = "Network", power = "Power", thermal = "Thermals", storage = "Storage"
-    var id: String { rawValue }
-    var icon: String {
-        switch self {
-        case .overview: "rectangle.grid.2x2"
-        case .cpu: "cpu"
-        case .network: "antenna.radiowaves.left.and.right"
-        case .power: "battery.75percent"
-        case .thermal: "thermometer.medium"
-        case .storage: "internaldrive"
-        }
-    }
-}
-
-private enum TimeRange: String, CaseIterable, Identifiable {
-    case live = "Live", hour = "1h", day = "24h"
-    var id: String { rawValue }
-    var interval: TimeInterval { switch self { case .live: 60; case .hour: 3_600; case .day: 86_400 } }
-}
 
 private struct Sidebar: View {
     @Binding var selection: MonitorSection
@@ -653,23 +629,11 @@ private struct FolderPanel: View {
 private struct Reading: View { let title: String, value: String, icon: String; var body: some View { HStack { Label(title, systemImage: icon).foregroundStyle(.secondary); Spacer(); Text(value).fontWeight(.medium) }.padding(.vertical, 13).overlay(alignment: .bottom) { Divider() } } }
 private struct SystemLink: View { let title: String, icon: String, url: String; var body: some View { Button { if let url = URL(string: url) { NSWorkspace.shared.open(url) } } label: { Label(title, systemImage: icon) }.buttonStyle(.bordered) } }
 
-private func graphPoints(_ values: [Double], size: CGSize) -> [CGPoint] { values.enumerated().map { index, value in CGPoint(x: size.width * CGFloat(index) / CGFloat(max(values.count - 1, 1)), y: size.height * (1 - CGFloat(min(max(value, 0), 100) / 100))) } }
-
-private struct FolderUsage: Identifiable { let name: String; let url: URL; let size: Int64; let color: Color; let fraction: CGFloat; var id: String { url.path } }
-private struct TimeSample: Identifiable { let date: Date; let value: Double; var id: Date { date } }
-private struct NetworkSample: Identifiable { let date: Date; let received: Double; let sent: Double; var id: Date { date } }
-private struct FanReading: Identifiable { let index: Int; let currentRPM: Double; let maximumRPM: Double; var id: Int { index }; var name: String { "Fan \(index + 1)" }; var percent: Double { min(100, currentRPM / max(maximumRPM, 1) * 100) } }
-private struct ProcessInfoRow: Identifiable { let pid: Int; let name: String; let cpu: Double; let cpuTime: TimeInterval; let energyImpact: Double?; let memory: Int64; var energyImpactSort: Double { energyImpact ?? -1 }; var id: Int { pid } }
-private struct ProcessEnergySample { let nanojoules: UInt64; let date: Date }
-private struct ProcessScan { let processes: [ProcessInfoRow]; let energySamples: [Int: ProcessEnergySample] }
-private struct SystemSnapshot { var hasLoaded = false; var cpuUsage = 0.0; var memoryFraction = 0.0; var usedMemory: UInt64 = 0; var totalMemory: UInt64 = 0; var activeProcessors = 0; var cpuTemperatureMax: Double?; var cpuTemperatureAverage: Double?; var fans: [FanReading] = []; var batteryLevel = 0.0; var batteryHealth: Double?; var batteryCycles: Int?; var batteryTemperature: Double?; var batteryDetail = "Battery unavailable"; var powerSource = "Unavailable"; var thermalState = "No thermal pressure"; var isThermallyConstrained = false; var freeStorage: Int64 = 0; var storageUsedFraction = 0.0; var downloadPerSecond: Int64 = 0; var uploadPerSecond: Int64 = 0; var networkInterfaces = 0; var processes: [ProcessInfoRow] = []; var folders: [FolderUsage] = []; var folderRootName: String?; var fanLoad: Double? { guard !fans.isEmpty else { return nil }; return fans.map(\.percent).reduce(0, +) / Double(fans.count) } }
-
 @MainActor
 private final class MonitorStore: ObservableObject {
     @Published var snapshot = SystemSnapshot()
     @Published var cpuHistory: [TimeSample] = []
     @Published var networkHistory: [NetworkSample] = []
-    @Published var temperatureHistory: [TimeSample] = []
     @Published var cpuTemperatureHistory: [TimeSample] = []
     private var timer: AnyCancellable?
     private var lastNetwork: [String: NetworkCounter] = [:]
@@ -682,20 +646,26 @@ private final class MonitorStore: ObservableObject {
     private var hasNetworkBaseline = false
     private var isLoadingTemperature = false
     private var isLoadingFans = false
+    private var lastTemperatureRefresh = Date.distantPast
+    private var lastFanRefresh = Date.distantPast
+    private var folderAnalysisTask: Task<Void, Never>?
+    @Published var isAnalyzingFolder = false
     private var processEnergySamples: [Int: ProcessEnergySample] = [:]
 
     func start() { guard timer == nil else { return }; refresh(); timer = Timer.publish(every: 2, on: .main, in: .common).autoconnect().sink { [weak self] _ in self?.refresh() } }
     private func refresh() {
         let now = Date(); let counters = networkCounters(); let elapsed = max(now.timeIntervalSince(lastDate), 0.1)
-        let rates = hasNetworkBaseline ? networkRates(current: counters, previous: lastNetwork, elapsed: elapsed) : NetworkRates.zero
+        let hasCPUReading = lastCPU != nil
+        let hasNetworkReading = hasNetworkBaseline
+        let rates = hasNetworkBaseline ? networkRates(current: counters, previous: lastNetwork, elapsed: elapsed) : NetworkRates(received: 0, sent: 0)
         let down = rates.received; let up = rates.sent
         hasNetworkBaseline = true
         lastNetwork = counters; lastDate = now
         let currentCPU = cpuTicks(); let cpuUsage = cpuUsage(current: currentCPU, previous: lastCPU); lastCPU = currentCPU
-        var next = SystemSnapshot(); next.hasLoaded = true; next.cpuUsage = cpuUsage; next.totalMemory = ProcessInfo.processInfo.physicalMemory; next.usedMemory = usedMemory(); next.memoryFraction = Double(next.usedMemory) / Double(max(next.totalMemory, 1)); next.activeProcessors = ProcessInfo.processInfo.activeProcessorCount; next.cpuTemperatureMax = snapshot.cpuTemperatureMax; next.cpuTemperatureAverage = snapshot.cpuTemperatureAverage; next.fans = snapshot.fans; next.thermalState = thermalLabel(); next.isThermallyConstrained = thermalIsConstrained(); next.freeStorage = freeStorage(); next.storageUsedFraction = storageUsedFraction(free: next.freeStorage); next.downloadPerSecond = down; next.uploadPerSecond = up; next.networkInterfaces = counters.count; next.processes = snapshot.processes; next.folders = selectedFolderUsage; next.folderRootName = selectedFolderURL?.lastPathComponent; applyBattery(to: &next); snapshot = next
-        append(TimeSample(date: now, value: next.cpuUsage), to: &cpuHistory)
-        append(NetworkSample(date: now, received: Double(down) / 1_000_000, sent: Double(up) / 1_000_000), to: &networkHistory)
-        if let temperature = next.batteryTemperature { append(TimeSample(date: now, value: temperature), to: &temperatureHistory) }
+        let storage = storageCapacity()
+        var next = SystemSnapshot(); next.hasLoaded = true; next.cpuUsage = cpuUsage; next.totalMemory = ProcessInfo.processInfo.physicalMemory; next.usedMemory = usedMemory(); next.memoryFraction = Double(next.usedMemory) / Double(max(next.totalMemory, 1)); next.activeProcessors = ProcessInfo.processInfo.activeProcessorCount; next.cpuTemperatureMax = snapshot.cpuTemperatureMax; next.cpuTemperatureAverage = snapshot.cpuTemperatureAverage; next.fans = snapshot.fans; next.thermalState = thermalLabel(); next.isThermallyConstrained = thermalIsConstrained(); next.freeStorage = storage.available; next.storageUsedFraction = storage.usedFraction; next.downloadPerSecond = down; next.uploadPerSecond = up; next.networkInterfaces = counters.count; next.processes = snapshot.processes; next.folders = selectedFolderUsage; next.folderRootName = selectedFolderURL?.lastPathComponent; applyBattery(to: &next); snapshot = next
+        if hasCPUReading { append(TimeSample(date: now, value: next.cpuUsage), to: &cpuHistory) }
+        if hasNetworkReading { append(NetworkSample(date: now, received: Double(down) / 1_000_000, sent: Double(up) / 1_000_000), to: &networkHistory) }
         refreshProcessesIfNeeded()
         refreshCPUTemperatureIfNeeded()
         refreshFansIfNeeded()
@@ -720,8 +690,9 @@ private final class MonitorStore: ObservableObject {
     }
 
     private func refreshCPUTemperatureIfNeeded() {
-        guard !isLoadingTemperature else { return }
+        guard !isLoadingTemperature, Date().timeIntervalSince(lastTemperatureRefresh) >= 4 else { return }
         isLoadingTemperature = true
+        lastTemperatureRefresh = Date()
         Task.detached { [weak self] in
             let readings = cpuDieTemperatures()
             await MainActor.run {
@@ -735,8 +706,9 @@ private final class MonitorStore: ObservableObject {
     }
 
     private func refreshFansIfNeeded() {
-        guard !isLoadingFans else { return }
+        guard !isLoadingFans, Date().timeIntervalSince(lastFanRefresh) >= 4 else { return }
         isLoadingFans = true
+        lastFanRefresh = Date()
         Task.detached { [weak self] in
             let fans = smcFanReadings()
             await MainActor.run {
@@ -763,17 +735,22 @@ private final class MonitorStore: ObservableObject {
     func analyzeFolder(_ folder: FolderUsage) { analyzeFolder(at: folder.url) }
     func analyzeParentFolder() { guard let parent = selectedFolderURL?.deletingLastPathComponent(), parent.path != "/" else { return }; analyzeFolder(at: parent) }
     private func analyzeFolder(at url: URL) {
-        Task.detached { [weak self] in
+        folderAnalysisTask?.cancel()
+        isAnalyzingFolder = true
+        folderAnalysisTask = Task { [weak self] in
             let usage = childFolderUsage(at: url)
+            guard !Task.isCancelled else { return }
             await MainActor.run {
                 self?.selectedFolderURL = url
                 self?.selectedFolderUsage = usage
+                self?.isAnalyzingFolder = false
                 self?.refresh()
             }
         }
     }
 }
 
+#if false // Legacy implementations moved to MonitorModels.swift and SystemMetrics.swift.
 private struct CPUTicks { let user: UInt32; let system: UInt32; let idle: UInt32; let nice: UInt32 }
 private func cpuTicks() -> CPUTicks { var info = host_cpu_load_info_data_t(); var count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info_data_t>.size / MemoryLayout<integer_t>.size); let result = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, $0, &count) } }; guard result == KERN_SUCCESS else { return CPUTicks(user: 0, system: 0, idle: 0, nice: 0) }; return CPUTicks(user: info.cpu_ticks.0, system: info.cpu_ticks.1, idle: info.cpu_ticks.2, nice: info.cpu_ticks.3) }
 private func cpuUsage(current: CPUTicks, previous: CPUTicks?) -> Double { guard let previous else { return 0 }; let user = UInt64(current.user &- previous.user); let system = UInt64(current.system &- previous.system); let nice = UInt64(current.nice &- previous.nice); let idle = UInt64(current.idle &- previous.idle); let total = user + system + nice + idle; guard total > 0 else { return 0 }; return Double(user + system + nice) / Double(total) * 100 }
@@ -914,3 +891,4 @@ private func cpuDieTemperatures() -> [Double] {
 private func applyBattery(to snapshot: inout SystemSnapshot) { guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(), let sources = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef], let source = sources.first, let details = IOPSGetPowerSourceDescription(info, source)?.takeUnretainedValue() as? [String: Any] else { snapshot.batteryDetail = "No battery detected"; return }; let current = (details[kIOPSCurrentCapacityKey] as? NSNumber)?.doubleValue ?? 0; let max = (details[kIOPSMaxCapacityKey] as? NSNumber)?.doubleValue ?? 100; snapshot.batteryLevel = max > 0 ? current / max * 100 : 0; snapshot.powerSource = (details[kIOPSPowerSourceStateKey] as? String) ?? "Battery"; snapshot.batteryDetail = "\(snapshot.batteryLevel.formatted(.number.precision(.fractionLength(0))))% charged"; if let battery = smartBatteryDetails() { let design = battery.designCapacity; let maximum = battery.maximumCapacity; snapshot.batteryHealth = design > 0 && maximum > 0 ? min(100, maximum / design * 100) : nil; snapshot.batteryCycles = battery.cycleCount; snapshot.batteryTemperature = battery.temperature } }
 private struct SmartBatteryDetails { let designCapacity: Double; let maximumCapacity: Double; let cycleCount: Int?; let temperature: Double? }
 private func smartBatteryDetails() -> SmartBatteryDetails? { let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery")); guard service != IO_OBJECT_NULL else { return nil }; defer { IOObjectRelease(service) }; func number(_ key: String) -> Double? { (IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber)?.doubleValue }; let temperature = number("Temperature").map { $0 / 100 }; return SmartBatteryDetails(designCapacity: number("DesignCapacity") ?? 0, maximumCapacity: number("AppleRawMaxCapacity") ?? number("MaxCapacity") ?? 0, cycleCount: number("CycleCount").map(Int.init), temperature: temperature) }
+#endif

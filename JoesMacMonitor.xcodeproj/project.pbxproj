@@ -7,18 +7,22 @@
 
 		A00000000000000000000001 /* JoesMacMonitorApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000002 /* JoesMacMonitorApp.swift */; };
 		A00000000000000000000019 /* SMCReader.c in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000020 /* SMCReader.c */; };
+		A00000000000000000000023 /* MonitorModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000024 /* MonitorModels.swift */; };
+		A00000000000000000000025 /* SystemMetrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000026 /* SystemMetrics.swift */; };
 		A00000000000000000000002 /* JoesMacMonitorApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JoesMacMonitorApp.swift; sourceTree = "<group>"; };
 		A00000000000000000000003 /* Joe's Mac Monitor.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Joe's Mac Monitor.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		A00000000000000000000004 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A00000000000000000000020 /* SMCReader.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = SMCReader.c; sourceTree = "<group>"; };
+		A00000000000000000000024 /* MonitorModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MonitorModels.swift; sourceTree = "<group>"; };
+		A00000000000000000000026 /* SystemMetrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemMetrics.swift; sourceTree = "<group>"; };
 		A00000000000000000000021 /* SMCReader.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SMCReader.h; sourceTree = "<group>"; };
 		A00000000000000000000022 /* JoesMacMonitor-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "JoesMacMonitor-Bridging-Header.h"; sourceTree = "<group>"; };
 
-		A00000000000000000000005 /* Sources */ = {isa = PBXGroup; children = (A00000000000000000000002 /* JoesMacMonitorApp.swift */, A00000000000000000000020 /* SMCReader.c */, A00000000000000000000021 /* SMCReader.h */, A00000000000000000000022 /* JoesMacMonitor-Bridging-Header.h */,); path = Sources/JoesMacMonitor; sourceTree = "<group>"; };
+		A00000000000000000000005 /* Sources */ = {isa = PBXGroup; children = (A00000000000000000000002 /* JoesMacMonitorApp.swift */, A00000000000000000000024 /* MonitorModels.swift */, A00000000000000000000026 /* SystemMetrics.swift */, A00000000000000000000020 /* SMCReader.c */, A00000000000000000000021 /* SMCReader.h */, A00000000000000000000022 /* JoesMacMonitor-Bridging-Header.h */,); path = Sources/JoesMacMonitor; sourceTree = "<group>"; };
 		A00000000000000000000006 = {isa = PBXGroup; children = (A00000000000000000000005 /* Sources */, A00000000000000000000004 /* Info.plist */, A00000000000000000000007 /* Products */); sourceTree = "<group>"; };
 		A00000000000000000000007 /* Products */ = {isa = PBXGroup; children = (A00000000000000000000003 /* Joe's Mac Monitor.app */,); name = Products; sourceTree = "<group>"; };
 
-		A00000000000000000000008 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000001 /* JoesMacMonitorApp.swift in Sources */, A00000000000000000000019 /* SMCReader.c in Sources */,); runOnlyForDeploymentPostprocessing = 0; };
+		A00000000000000000000008 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000001 /* JoesMacMonitorApp.swift in Sources */, A00000000000000000000023 /* MonitorModels.swift in Sources */, A00000000000000000000025 /* SystemMetrics.swift in Sources */, A00000000000000000000019 /* SMCReader.c in Sources */,); runOnlyForDeploymentPostprocessing = 0; };
 		A00000000000000000000009 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		A00000000000000000000010 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 

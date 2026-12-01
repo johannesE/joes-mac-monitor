@@ -32,7 +32,7 @@ private struct MonitorWindow: View {
             Group {
                 switch selection {
                 case .overview: OverviewView(snapshot: store.snapshot, history: store.cpuHistory, range: $range, chooseFolder: store.chooseFolderForAnalysis, selectSection: { selection = $0 })
-                case .cpu: CPUView(snapshot: store.snapshot, history: store.cpuHistory, range: $range)
+                case .cpu: CPUView(snapshot: store.snapshot, history: store.cpuHistory, range: $range, requestQuit: store.requestQuit)
                 case .network: NetworkView(snapshot: store.snapshot, history: store.networkHistory, range: $range)
                 case .power: PowerView(snapshot: store.snapshot)
                 case .thermal: ThermalView(snapshot: store.snapshot, cpuHistory: store.cpuTemperatureHistory, range: $range)
@@ -113,12 +113,23 @@ private struct PageHeader: View {
             }
             Spacer()
             if let range {
-                Picker("Time range", selection: range) {
-                    ForEach(TimeRange.allCases) { value in Text(value.rawValue).tag(value).disabled(!isAvailable(value)) }
+                HStack(spacing: 2) {
+                    ForEach(TimeRange.allCases) { value in
+                        if isAvailable(value) {
+                            Button(value.rawValue) { range.wrappedValue = value }
+                                .buttonStyle(.borderedProminent)
+                                .tint(range.wrappedValue == value ? .blue : .gray.opacity(0.35))
+                                .controlSize(.small)
+                        } else {
+                            Label(value.rawValue, systemImage: "lock.fill")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                                .padding(.horizontal, 7)
+                                .help("\(value.rawValue) unlocks after \(value.rawValue) of recorded data.")
+                        }
+                    }
                 }
-                .pickerStyle(.segmented)
-                .frame(width: 185)
-                .help("Longer ranges unlock after enough history has been collected in this session.")
+                .accessibilityLabel("Time range")
             }
         }
     }
@@ -183,7 +194,7 @@ private final class MonitorBriefing: ObservableObject {
 private func localBriefing(_ snapshot: SystemSnapshot) -> String {
     if snapshot.isThermallyConstrained { return "Thermal pressure is limiting performance. Reduce sustained workload or improve airflow before continuing intensive work." }
     if snapshot.cpuUsage > 85 { return "CPU use is high right now at \(snapshot.cpuUsage.formatted(.number.precision(.fractionLength(0))))%. Open CPU & Memory to identify the active process." }
-    if snapshot.storageUsedFraction > 0.9 { return "Startup disk space is low. \(snapshot.freeStorage.formatted(.byteCount(style: .file))) remains available." }
+    if snapshot.storageUsedFraction > 0.9 { return "Macintosh HD is low on space. \(snapshot.freeStorage.formatted(.byteCount(style: .file))) is available for apps and files." }
     if snapshot.memoryFraction > 0.85 { return "Memory use is \((snapshot.memoryFraction * 100).formatted(.number.precision(.fractionLength(0))))% of physical memory. Check CPU & Memory for the largest process." }
     return "Your Mac is operating normally. CPU, memory, network, storage, and thermal state are within the current thresholds."
 }
@@ -213,7 +224,7 @@ private struct OverviewView: View {
             PageHeader(title: "Overview", subtitle: "What needs your attention right now", range: nil)
             BriefingPanel(text: briefing.text, state: briefing.state, isGenerating: briefing.isGenerating)
             VStack(spacing: 0) {
-                ResourceRow(title: "CPU", value: snapshot.cpuUsage.formatted(.number.precision(.fractionLength(1))) + "%", detail: snapshot.hasLoaded ? "\(snapshot.activeProcessors) active cores" : "Reading system…", icon: "cpu", tint: .blue, action: { selectSection(.cpu) })
+                ResourceRow(title: "CPU", value: snapshot.cpuUsage.formatted(.number.precision(.fractionLength(1))) + "%", detail: snapshot.hasLoaded ? "Average across \(snapshot.activeProcessors) active cores" : "Reading system…", icon: "cpu", tint: .blue, action: { selectSection(.cpu) })
                 Divider()
                 ResourceRow(title: "Memory", value: snapshot.hasLoaded ? "\(snapshot.usedMemory.formatted(.byteCount(style: .memory))) / \(snapshot.totalMemory.formatted(.byteCount(style: .memory)))" : "—", detail: "Memory in use", icon: "memorychip", tint: .indigo, action: { selectSection(.cpu) })
                 Divider()
@@ -221,7 +232,7 @@ private struct OverviewView: View {
                 Divider()
                 ResourceRow(title: "Power", value: snapshot.batteryLevel > 0 ? snapshot.batteryLevel.formatted(.number.precision(.fractionLength(0))) + "%" : "—", detail: snapshot.batteryDetail, icon: "battery.75percent", tint: .orange, action: { selectSection(.power) })
                 Divider()
-                ResourceRow(title: "Storage", value: snapshot.hasLoaded ? snapshot.freeStorage.formatted(.byteCount(style: .file)) + " available" : "—", detail: "Startup disk", icon: "internaldrive", tint: .teal, action: { selectSection(.storage) })
+                ResourceRow(title: "Storage", value: snapshot.hasLoaded ? snapshot.freeStorage.formatted(.byteCount(style: .file)) + " available" : "—", detail: "Available on Macintosh HD", icon: "internaldrive", tint: .teal, action: { selectSection(.storage) })
             }
             .background(.background, in: RoundedRectangle(cornerRadius: 12))
         }
@@ -234,16 +245,17 @@ private struct CPUView: View {
     let snapshot: SystemSnapshot
     let history: [TimeSample]
     @Binding var range: TimeRange
+    let requestQuit: (Int) -> Bool
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             PageHeader(title: "CPU & Memory", subtitle: "Load, pressure, and available memory", range: $range, oldestSample: history.first?.date)
-            ActivityField(history: history, cpu: snapshot.cpuUsage, memory: snapshot.memoryFraction, range: range)
+            ActivityField(history: history, cpu: snapshot.cpuUsage, memory: snapshot.memoryFraction, cores: snapshot.activeProcessors, range: range)
             HStack(spacing: 12) {
                 DetailTile(title: "CPU in use", value: "\(snapshot.cpuUsage.formatted(.number.precision(.fractionLength(1))))%", icon: "cpu")
                 DetailTile(title: "Memory used", value: "\(snapshot.usedMemory.formatted(.byteCount(style: .memory))) / \(snapshot.totalMemory.formatted(.byteCount(style: .memory)))", icon: "memorychip")
                 DetailTile(title: "Memory in use", value: "\((snapshot.memoryFraction * 100).formatted(.number.precision(.fractionLength(0))))%", icon: "server.rack")
             }
-            ProcessPanel(processes: snapshot.processes)
+            ProcessPanel(processes: snapshot.processes, requestQuit: requestQuit)
         }
     }
 }
@@ -284,7 +296,7 @@ private struct PowerView: View {
                         .foregroundStyle(batteryTone.color)
                     Text(snapshot.batteryLevel.formatted(.number.precision(.fractionLength(0))) + "%")
                         .font(.system(size: 34, weight: .semibold, design: .rounded))
-                    Text(snapshot.powerSource == "AC Power" ? "Charging" : snapshot.powerSource)
+                    Text(snapshot.isCharging ? "Charging" : snapshot.powerSource)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -293,6 +305,8 @@ private struct PowerView: View {
                     Reading(title: "Battery health", value: snapshot.batteryHealth.map { "\($0.formatted(.number.precision(.fractionLength(0))))%" } ?? "Unavailable", icon: "heart.text.square")
                     Reading(title: "Cycle count", value: snapshot.batteryCycles.map(String.init) ?? "Unavailable", icon: "arrow.triangle.2.circlepath")
                     Reading(title: "Battery temperature", value: snapshot.batteryTemperature.map { "\($0.formatted(.number.precision(.fractionLength(1)))) °C" } ?? "Unavailable", icon: "thermometer.variable")
+                    Reading(title: "Charging rate", value: snapshot.isCharging ? (snapshot.chargeRateWatts.map { "\($0.formatted(.number.precision(.fractionLength(1)))) W" } ?? "Calculating…") : "Not charging", icon: "bolt.circle")
+                    Reading(title: "Time to full", value: snapshot.isCharging ? chargeTime(snapshot.minutesToFullCharge) : "Not charging", icon: "clock")
                     Reading(title: "Power source", value: snapshot.powerSource, icon: "bolt.batteryblock")
                 }
                 .frame(maxWidth: 410)
@@ -300,6 +314,12 @@ private struct PowerView: View {
             SystemLink(title: "Open Battery settings", icon: "battery.100.bolt", url: "x-apple.systempreferences:com.apple.Battery-Settings.extension")
         }
     }
+}
+
+private func chargeTime(_ minutes: Int?) -> String {
+    guard let minutes else { return "Estimating…" }
+    let hours = minutes / 60, remainder = minutes % 60
+    return hours > 0 ? "\(hours) hr \(remainder) min" : "\(remainder) min"
 }
 
 private struct ThermalView: View {
@@ -379,7 +399,7 @@ private struct StorageView: View {
         VStack(alignment: .leading, spacing: 18) {
             PageHeader(title: "Storage", subtitle: "A practical map of your disk", range: nil)
             VStack(alignment: .leading, spacing: 10) {
-                HStack { Text("Macintosh HD").font(.headline); Spacer(); Text("\(snapshot.freeStorage.formatted(.byteCount(style: .file))) free").foregroundStyle(.secondary) }
+                HStack { Text("Macintosh HD").font(.headline); Spacer(); Text("\(snapshot.freeStorage.formatted(.byteCount(style: .file))) available for apps and files").foregroundStyle(.secondary) }
                 GeometryReader { proxy in
                     HStack(spacing: 4) {
                         RoundedRectangle(cornerRadius: 7)
@@ -405,11 +425,12 @@ private struct ActivityField: View {
     let history: [TimeSample]
     let cpu: Double
     let memory: Double
+    let cores: Int
     let range: TimeRange
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             let tone = HealthTone.highIsWorse(cpu, watch: 70, elevated: 85, urgent: 95)
-            HStack { VStack(alignment: .leading, spacing: 3) { Text("System activity").font(.headline); Text("CPU utilisation over the selected range").font(.caption).foregroundStyle(.secondary) }; Spacer(); Label(tone == .okay ? "No pressure" : tone == .watch ? "Elevated load" : tone == .elevated ? "High load" : "Critical load", systemImage: tone == .okay ? "checkmark.circle.fill" : "exclamationmark.triangle.fill").font(.caption).foregroundStyle(tone.color) }
+            HStack { VStack(alignment: .leading, spacing: 3) { Text("System activity").font(.headline); Text("Average utilisation across \(cores) active cores over the selected range").font(.caption).foregroundStyle(.secondary) }; Spacer(); Label(tone == .okay ? "No pressure" : tone == .watch ? "Elevated load" : tone == .elevated ? "High load" : "Critical load", systemImage: tone == .okay ? "checkmark.circle.fill" : "exclamationmark.triangle.fill").font(.caption).foregroundStyle(tone.color) }
             TimelineChart(samples: history, range: range, title: "CPU utilisation", unit: "%", color: tone.color, domain: 0...100)
         }
         .padding(19)
@@ -519,13 +540,17 @@ private struct NetworkTimelineChart: View {
     @State private var selected: NetworkSample?
     private var visible: [NetworkSample] { samples.filter { $0.date >= Date().addingTimeInterval(-range.interval) } }
     private var upperBound: Double { max(visible.map { max($0.received, $0.sent) }.max() ?? 0.1, 0.1) * 1.2 }
+    private var latest: NetworkSample? { visible.last }
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 12) { Label("Incoming", systemImage: "circle.fill").foregroundStyle(.mint); Label("Outgoing", systemImage: "circle.fill").foregroundStyle(.blue) }.font(.caption)
+            HStack(spacing: 14) {
+                Label("Incoming \(latest?.received.formatted(.number.precision(.fractionLength(2))) ?? "0.00") MB/s", systemImage: "circle.fill").foregroundStyle(.mint)
+                Label("Outgoing \(latest?.sent.formatted(.number.precision(.fractionLength(2))) ?? "0.00") MB/s", systemImage: "circle.dashed").foregroundStyle(.blue)
+            }.font(.caption)
             Text("Throughput (MB/s)").font(.caption).foregroundStyle(.secondary)
             Chart(visible) { sample in
                 LineMark(x: .value("Time", sample.date), y: .value("Incoming", sample.received)).foregroundStyle(.mint).lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                LineMark(x: .value("Time", sample.date), y: .value("Outgoing", sample.sent)).foregroundStyle(.blue).lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                LineMark(x: .value("Time", sample.date), y: .value("Outgoing", sample.sent)).foregroundStyle(.blue).lineStyle(StrokeStyle(lineWidth: 3, lineCap: .round, dash: [6, 4])).symbol(Circle())
                 if let selected { RuleMark(x: .value("Time", selected.date)).foregroundStyle(.secondary.opacity(0.55)).annotation(position: .top, overflowResolution: .init(x: .fit, y: .disabled)) { VStack(alignment: .leading, spacing: 2) { Text("↓ \(selected.received.formatted(.number.precision(.fractionLength(2)))) MB/s"); Text("↑ \(selected.sent.formatted(.number.precision(.fractionLength(2)))) MB/s") }.font(.caption.weight(.semibold)).padding(6).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6)) } }
             }
             .chartYScale(domain: 0...upperBound)
@@ -548,13 +573,18 @@ private struct MetricTile: View {
 private struct DetailTile: View { let title: String, value: String, icon: String; var body: some View { VStack(alignment: .leading, spacing: 9) { Image(systemName: icon).foregroundStyle(.blue); Text(title).font(.caption).foregroundStyle(.secondary); Text(value).font(.title3.weight(.semibold)).monospacedDigit() }.frame(maxWidth: .infinity, alignment: .leading).padding(16).background(.background, in: RoundedRectangle(cornerRadius: 14)) } }
 private struct ProcessPanel: View {
     let processes: [ProcessInfoRow]
+    let requestQuit: (Int) -> Bool
     @State private var query = ""
     @State private var sortOrder = [KeyPathComparator(\ProcessInfoRow.cpu, order: .reverse)]
+    @State private var selection = Set<ProcessInfoRow.ID>()
+    @State private var showingQuitConfirmation = false
+    @State private var actionMessage: String?
 
     private var visible: [ProcessInfoRow] {
         processes.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || String($0.pid).contains(query) }
             .sorted(using: sortOrder)
     }
+    private var selectedProcess: ProcessInfoRow? { visible.first { selection.contains($0.id) } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -568,9 +598,20 @@ private struct ProcessPanel: View {
             Text("Energy Impact is a 0–100 score derived from each process’s measured energy use during the previous sample. Select a column header to sort; the table supports standard keyboard navigation.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            if let selectedProcess {
+                HStack {
+                    Label("Selected: \(selectedProcess.name) (PID \(selectedProcess.pid))", systemImage: "checkmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Quit…", role: .destructive) { showingQuitConfirmation = true }
+                        .buttonStyle(.bordered)
+                        .help("Request that the selected app quits")
+                }
+            }
             if visible.isEmpty { Text("No processes match that filter.").font(.subheadline).foregroundStyle(.secondary).padding(.vertical, 10) }
             else {
-                Table(visible, sortOrder: $sortOrder) {
+                Table(visible, selection: $selection, sortOrder: $sortOrder) {
                     TableColumn("Process", value: \.name) { process in Text(process.name).lineLimit(1) }
                     TableColumn("PID", value: \.pid) { process in Text("\(process.pid)").monospacedDigit() }.width(min: 72, ideal: 88)
                     TableColumn("CPU", value: \.cpu) { process in Text(process.cpu.formatted(.number.precision(.fractionLength(1))) + "%").monospacedDigit() }.width(min: 75, ideal: 90)
@@ -585,6 +626,13 @@ private struct ProcessPanel: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
         .background(.background, in: RoundedRectangle(cornerRadius: 14))
+        .confirmationDialog("Quit \(selectedProcess?.name ?? "this app")?", isPresented: $showingQuitConfirmation, titleVisibility: .visible) {
+            Button("Quit", role: .destructive) {
+                guard let selectedProcess else { return }
+                actionMessage = requestQuit(selectedProcess.pid) ? "Quit request sent to \(selectedProcess.name)." : "This process cannot be quit from Joe’s Mac Monitor."
+            }
+        } message: { Text("The app receives a normal quit request. System and background processes are not force-quit.") }
+        .alert("Process action", isPresented: Binding(get: { actionMessage != nil }, set: { if !$0 { actionMessage = nil } })) { Button("OK", role: .cancel) {} } message: { Text(actionMessage ?? "") }
     }
 }
 private struct FolderPanel: View {
@@ -736,6 +784,18 @@ private final class MonitorStore: ObservableObject {
                 self.isLoadingFans = false
             }
         }
+    }
+
+    func requestQuit(_ pid: Int) -> Bool {
+        guard pid != ProcessInfo.processInfo.processIdentifier,
+              let application = NSRunningApplication(processIdentifier: pid_t(pid)),
+              !application.isTerminated else { return false }
+        let didRequestQuit = application.terminate()
+        if didRequestQuit {
+            lastProcessRefresh = .distantPast
+            refreshProcessesIfNeeded()
+        }
+        return didRequestQuit
     }
 
     func chooseFolderForAnalysis() {

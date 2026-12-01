@@ -87,6 +87,9 @@ struct SystemSnapshot {
     var batteryHealth: Double?
     var batteryCycles: Int?
     var batteryTemperature: Double?
+    var isCharging = false
+    var chargeRateWatts: Double?
+    var minutesToFullCharge: Int?
     var batteryDetail = "Battery unavailable"
     var powerSource = "Unavailable"
     var thermalState = "No thermal pressure"

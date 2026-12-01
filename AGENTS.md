@@ -8,7 +8,11 @@ Keep this file current whenever a session reveals a lasting implementation, test
 - Never terminate other applications or processes during testing. The user explicitly asked for this.
 - CPU temperature and fan readings use the bundled SMC bridge; absence must display as unavailable, never as a fabricated zero.
 - Process energy impact is a sampled, derived 0–100 score, not Apple’s private Activity Monitor score. Keep that explanation near the table.
+- CPU utilisation is normalized to 0–100 as the average across active cores; never show a summed per-core percentage as system load.
+- Power must report charging state, macOS’s time-to-full estimate when available, and measured SMC amperage × voltage rate when available. Show an honest estimating/unavailable state otherwise.
+- Process actions must be user-selected and confirmation-gated. Use `NSRunningApplication.terminate()` only; never force-quit or terminate the monitor itself during normal operation or testing.
 - Longer chart ranges are disabled until enough in-session history exists. Do not imply unavailable historical data.
+- Network charts always retain separate incoming and outgoing series. When outbound traffic is zero, preserve a visible dashed baseline and live legend value rather than implying that the series is missing.
 - Folder enumeration can be expensive. Run it in a detached task, expose an analysing state, disable competing drilldown actions, and discard a cancelled scan’s result.
 
 ## Visual health language

@@ -36,7 +36,7 @@ private struct MonitorWindow: View {
                 case .network: NetworkView(snapshot: store.snapshot, history: store.networkHistory, range: $range)
                 case .power: PowerView(snapshot: store.snapshot)
                 case .thermal: ThermalView(snapshot: store.snapshot, cpuHistory: store.cpuTemperatureHistory, range: $range)
-                case .storage: StorageView(snapshot: store.snapshot, chooseFolder: store.chooseFolderForAnalysis, drillInto: store.analyzeFolder, goUp: store.analyzeParentFolder)
+                case .storage: StorageView(snapshot: store.snapshot, isAnalyzing: store.isAnalyzingFolder, chooseFolder: store.chooseFolderForAnalysis, drillInto: store.analyzeFolder, goUp: store.analyzeParentFolder)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -370,6 +370,7 @@ private struct FanPanel: View {
 
 private struct StorageView: View {
     let snapshot: SystemSnapshot
+    let isAnalyzing: Bool
     let chooseFolder: () -> Void
     let drillInto: (FolderUsage) -> Void
     let goUp: () -> Void
@@ -394,7 +395,7 @@ private struct StorageView: View {
             }
             .padding(20)
             .background(.background.secondary, in: RoundedRectangle(cornerRadius: 14))
-            FolderPanel(folders: snapshot.folders, rootName: snapshot.folderRootName, chooseFolder: chooseFolder, drillInto: drillInto, goUp: goUp)
+            FolderPanel(folders: snapshot.folders, rootName: snapshot.folderRootName, isAnalyzing: isAnalyzing, chooseFolder: chooseFolder, drillInto: drillInto, goUp: goUp)
             SystemLink(title: "Open Storage Management", icon: "externaldrive", url: "x-apple.systempreferences:com.apple.settings.Storage")
         }
     }
@@ -496,9 +497,11 @@ private struct TimelineChart: View {
                     Rectangle().fill(.clear).contentShape(Rectangle()).onContinuousHover { phase in
                         switch phase {
                         case .active(let location):
-                            let origin = geometry[proxy.plotAreaFrame].origin
-                            if let date: Date = proxy.value(atX: location.x - origin.x) {
-                                selected = visible.min { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) }
+                            if let plotFrame = proxy.plotFrame {
+                                let origin = geometry[plotFrame].origin
+                                if let date: Date = proxy.value(atX: location.x - origin.x) {
+                                    selected = visible.min { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) }
+                                }
                             }
                         case .ended: selected = nil
                         }
@@ -528,7 +531,7 @@ private struct NetworkTimelineChart: View {
             .chartYScale(domain: 0...upperBound)
             .chartYAxis { AxisMarks(position: .leading) { value in AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)); AxisValueLabel { if let number = value.as(Double.self) { Text(number.formatted(.number.precision(.fractionLength(1)))) } } } }
             .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)); if range == .live { AxisValueLabel(format: .dateTime.hour().minute().second()) } else { AxisValueLabel(format: .dateTime.hour().minute()) } } }
-            .chartOverlay { proxy in GeometryReader { geometry in Rectangle().fill(.clear).contentShape(Rectangle()).onContinuousHover { phase in switch phase { case .active(let location): let origin = geometry[proxy.plotAreaFrame].origin; if let date: Date = proxy.value(atX: location.x - origin.x) { selected = visible.min { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) } }; case .ended: selected = nil } } } }
+            .chartOverlay { proxy in GeometryReader { geometry in Rectangle().fill(.clear).contentShape(Rectangle()).onContinuousHover { phase in switch phase { case .active(let location): if let plotFrame = proxy.plotFrame { let origin = geometry[plotFrame].origin; if let date: Date = proxy.value(atX: location.x - origin.x) { selected = visible.min { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) } } }; case .ended: selected = nil } } } }
             .frame(height: 165)
         }
     }
@@ -587,13 +590,18 @@ private struct ProcessPanel: View {
 private struct FolderPanel: View {
     let folders: [FolderUsage]
     let rootName: String?
+    let isAnalyzing: Bool
     let chooseFolder: () -> Void
     let drillInto: (FolderUsage) -> Void
     let goUp: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Folder analysis", systemImage: "folder").font(.headline)
+            HStack {
+                Label("Folder analysis", systemImage: "folder").font(.headline)
+                Spacer()
+                if isAnalyzing { ProgressView().controlSize(.small); Text("Analysing…").font(.caption).foregroundStyle(.secondary) }
+            }
             if folders.isEmpty {
                 Text("No folders are scanned automatically.")
                     .font(.subheadline)
@@ -604,6 +612,7 @@ private struct FolderPanel: View {
                 Button("Choose a folder…", action: chooseFolder)
                     .buttonStyle(.bordered)
                     .padding(.top, 4)
+                    .disabled(isAnalyzing)
             } else {
                 if let rootName {
                     HStack { Text("Viewing \(rootName)").font(.caption).foregroundStyle(.secondary); Spacer(); Button("Up one level", action: goUp).buttonStyle(.borderless).font(.caption) }
@@ -622,11 +631,13 @@ private struct FolderPanel: View {
                     .help("Inspect \(folder.name)")
                     .font(.subheadline)
                     .padding(.vertical, 2)
+                    .disabled(isAnalyzing)
                 }
                 Button("Choose another folder…", action: chooseFolder)
                     .buttonStyle(.borderless)
                     .font(.caption)
                     .padding(.top, 4)
+                    .disabled(isAnalyzing)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -745,7 +756,7 @@ private final class MonitorStore: ObservableObject {
     private func analyzeFolder(at url: URL) {
         folderAnalysisTask?.cancel()
         isAnalyzingFolder = true
-        folderAnalysisTask = Task { [weak self] in
+        folderAnalysisTask = Task.detached { [weak self] in
             let usage = childFolderUsage(at: url)
             guard !Task.isCancelled else { return }
             await MainActor.run {

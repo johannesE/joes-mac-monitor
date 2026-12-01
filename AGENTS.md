@@ -9,6 +9,7 @@ Keep this file current whenever a session reveals a lasting implementation, test
 - CPU temperature and fan readings use the bundled SMC bridge; absence must display as unavailable, never as a fabricated zero.
 - Process energy impact is a sampled, derived 0–100 score, not Apple’s private Activity Monitor score. Keep that explanation near the table.
 - Longer chart ranges are disabled until enough in-session history exists. Do not imply unavailable historical data.
+- Folder enumeration can be expensive. Run it in a detached task, expose an analysing state, disable competing drilldown actions, and discard a cancelled scan’s result.
 
 ## Visual health language
 
@@ -23,6 +24,7 @@ Keep this file current whenever a session reveals a lasting implementation, test
 - `Sources/JoesMacMonitor/MonitorModels.swift`: shared view/store data models and navigation/time-range types.
 - `Sources/JoesMacMonitor/SystemMetrics.swift`: hardware and OS sampling (CPU, memory, storage, network, processes, SMC fans, battery).
 - `SMCReader.c`: direct SMC fan bridge. Preserve its no-sudo behavior.
+- Chart hover code uses `ChartProxy.plotFrame`; do not reintroduce deprecated `plotAreaFrame` usage.
 
 ## Verification
 

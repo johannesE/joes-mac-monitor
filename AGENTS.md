@@ -29,6 +29,9 @@ Keep this file current whenever a session reveals a lasting implementation, test
 - `Sources/JoesMacMonitor/SystemMetrics.swift`: hardware and OS sampling (CPU, memory, storage, network, processes, SMC fans, battery).
 - `SMCReader.c`: direct SMC fan bridge. Preserve its no-sudo behavior.
 - Chart hover code uses `ChartProxy.plotFrame`; do not reintroduce deprecated `plotAreaFrame` usage.
+- `NetworkInsights.swift` reports only the primary local interface, address, and link facts using public APIs. Per-process socket attribution, connection history, and blocking require Endpoint Security or a Network Extension; never fabricate these capabilities.
+- `ProcessInspection.swift` reads local process identity and static signature status only. It must not attach to, modify, or terminate a process.
+- `StorageInsights.swift` is the chosen-folder-only inspector for largest files and folders. Keep its cancellation and privacy boundary intact.
 
 ## Verification
 
@@ -37,3 +40,7 @@ Build with:
 `xcodebuild -project JoesMacMonitor.xcodeproj -scheme "Joe's Mac Monitor" -configuration Debug -derivedDataPath /private/tmp/joes-mac-monitor-derived CODE_SIGNING_ALLOWED=NO build`
 
 Launch verification must use the freshly built app. If an earlier app instance is running, do not kill it; ask the user to relaunch or use a new build only when safe.
+
+Run all tests with:
+
+`xcodebuild -project JoesMacMonitor.xcodeproj -scheme "Joe's Mac Monitor" -derivedDataPath /private/tmp/joes-mac-monitor-derived CODE_SIGNING_ALLOWED=NO test`

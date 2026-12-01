@@ -273,6 +273,7 @@ private struct NetworkView: View {
                 DetailTile(title: "Sending", value: snapshot.uploadPerSecond.formatted(.byteCount(style: .file)) + "/s", icon: "arrow.up.circle")
                 DetailTile(title: "Interfaces", value: "\(snapshot.networkInterfaces)", icon: "network")
             }
+            if let details = snapshot.networkDetails { NetworkInterfacePanel(details: details) }
             SystemLink(title: "Open Network settings", icon: "gearshape", url: "x-apple.systempreferences:com.apple.Network-Settings.extension")
         }
     }
@@ -416,6 +417,7 @@ private struct StorageView: View {
             .padding(20)
             .background(.background.secondary, in: RoundedRectangle(cornerRadius: 14))
             FolderPanel(folders: snapshot.folders, rootName: snapshot.folderRootName, isAnalyzing: isAnalyzing, chooseFolder: chooseFolder, drillInto: drillInto, goUp: goUp)
+            if !snapshot.storageEntries.isEmpty { StorageInsightsPanel(entries: snapshot.storageEntries, totalBytes: snapshot.storageTotalBytes, hiddenCount: snapshot.hiddenStorageEntryCount) }
             SystemLink(title: "Open Storage Management", icon: "externaldrive", url: "x-apple.systempreferences:com.apple.settings.Storage")
         }
     }
@@ -571,6 +573,17 @@ private struct MetricTile: View {
 }
 
 private struct DetailTile: View { let title: String, value: String, icon: String; var body: some View { VStack(alignment: .leading, spacing: 9) { Image(systemName: icon).foregroundStyle(.blue); Text(title).font(.caption).foregroundStyle(.secondary); Text(value).font(.title3.weight(.semibold)).monospacedDigit() }.frame(maxWidth: .infinity, alignment: .leading).padding(16).background(.background, in: RoundedRectangle(cornerRadius: 14)) } }
+private struct NetworkInterfacePanel: View {
+    let details: NetworkInterfaceDetails
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: details.isUp ? "checkmark.circle.fill" : "exclamationmark.circle.fill").foregroundStyle(details.isUp ? .green : .orange)
+            VStack(alignment: .leading, spacing: 2) { Text(details.displayName).font(.subheadline.weight(.medium)); Text(details.ipv4Address ?? "No IPv4 address").font(.caption).foregroundStyle(.secondary) }
+            Spacer()
+            Text(details.statusDescription).font(.subheadline.weight(.medium)).foregroundStyle(details.isUp ? .green : .orange)
+        }.padding(16).background(.background, in: RoundedRectangle(cornerRadius: 14))
+    }
+}
 private struct ProcessPanel: View {
     let processes: [ProcessInfoRow]
     let requestQuit: (Int) -> Bool
@@ -579,6 +592,7 @@ private struct ProcessPanel: View {
     @State private var selection = Set<ProcessInfoRow.ID>()
     @State private var showingQuitConfirmation = false
     @State private var actionMessage: String?
+    @State private var inspection: ProcessInspection?
 
     private var visible: [ProcessInfoRow] {
         processes.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || String($0.pid).contains(query) }
@@ -608,6 +622,7 @@ private struct ProcessPanel: View {
                         .buttonStyle(.bordered)
                         .help("Request that the selected app quits")
                 }
+                if let inspection { ProcessInspectorPanel(inspection: inspection) }
             }
             if visible.isEmpty { Text("No processes match that filter.").font(.subheadline).foregroundStyle(.secondary).padding(.vertical, 10) }
             else {
@@ -633,6 +648,31 @@ private struct ProcessPanel: View {
             }
         } message: { Text("The app receives a normal quit request. System and background processes are not force-quit.") }
         .alert("Process action", isPresented: Binding(get: { actionMessage != nil }, set: { if !$0 { actionMessage = nil } })) { Button("OK", role: .cancel) {} } message: { Text(actionMessage ?? "") }
+        .onChange(of: selection) { _, _ in inspection = selectedProcess.map { inspectProcess(pid: $0.pid) } }
+    }
+}
+private struct ProcessInspectorPanel: View {
+    let inspection: ProcessInspection
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Label("Process details", systemImage: "checkmark.seal") .font(.caption.weight(.medium))
+            HStack { Text("Signature").foregroundStyle(.secondary); Spacer(); Text(inspection.signature.label) }
+            HStack { Text("User").foregroundStyle(.secondary); Spacer(); Text(inspection.user ?? "Unavailable") }
+            HStack { Text("Parent PID").foregroundStyle(.secondary); Spacer(); Text(inspection.parentPID.map(String.init) ?? "Unavailable") }
+            if let path = inspection.executablePath { Text(path).font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
+        }.font(.caption).padding(12).background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+private struct StorageInsightsPanel: View {
+    let entries: [StorageEntry]
+    let totalBytes: Int64
+    let hiddenCount: Int
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack { Label("Largest items", systemImage: "list.number").font(.headline); Spacer(); Text(totalBytes.formatted(.byteCount(style: .file)) + " in this folder").font(.caption).foregroundStyle(.secondary) }
+            ForEach(entries) { entry in HStack { Image(systemName: entry.kind == .folder ? "folder.fill" : "doc.fill").foregroundStyle(entry.kind == .folder ? .blue : .secondary); Text(entry.name).lineLimit(1); Spacer(); Text(entry.size.formatted(.byteCount(style: .file))).monospacedDigit().foregroundStyle(.secondary) }.font(.subheadline) }
+            if hiddenCount > 0 { Text("Plus \(hiddenCount) smaller items").font(.caption).foregroundStyle(.secondary) }
+        }.padding(16).background(.background, in: RoundedRectangle(cornerRadius: 14))
     }
 }
 private struct FolderPanel: View {
@@ -707,6 +747,7 @@ private final class MonitorStore: ObservableObject {
     private var lastCPU: CPUTicks?
     private var lastDate = Date()
     private var selectedFolderUsage: [FolderUsage] = []
+    private var selectedStorageDrilldown: FolderDrilldown?
     private var selectedFolderURL: URL?
     private var isLoadingProcesses = false
     private var lastProcessRefresh = Date.distantPast
@@ -730,7 +771,7 @@ private final class MonitorStore: ObservableObject {
         lastNetwork = counters; lastDate = now
         let currentCPU = cpuTicks(); let cpuUsage = cpuUsage(current: currentCPU, previous: lastCPU); lastCPU = currentCPU
         let storage = storageCapacity()
-        var next = SystemSnapshot(); next.hasLoaded = true; next.cpuUsage = cpuUsage; next.totalMemory = ProcessInfo.processInfo.physicalMemory; next.usedMemory = usedMemory(); next.memoryFraction = Double(next.usedMemory) / Double(max(next.totalMemory, 1)); next.activeProcessors = ProcessInfo.processInfo.activeProcessorCount; next.cpuTemperatureMax = snapshot.cpuTemperatureMax; next.cpuTemperatureAverage = snapshot.cpuTemperatureAverage; next.fans = snapshot.fans; next.thermalState = thermalLabel(); next.isThermallyConstrained = thermalIsConstrained(); next.freeStorage = storage.available; next.storageUsedFraction = storage.usedFraction; next.downloadPerSecond = down; next.uploadPerSecond = up; next.networkInterfaces = counters.count; next.processes = snapshot.processes; next.folders = selectedFolderUsage; next.folderRootName = selectedFolderURL?.lastPathComponent; applyBattery(to: &next); snapshot = next
+        var next = SystemSnapshot(); next.hasLoaded = true; next.cpuUsage = cpuUsage; next.totalMemory = ProcessInfo.processInfo.physicalMemory; next.usedMemory = usedMemory(); next.memoryFraction = Double(next.usedMemory) / Double(max(next.totalMemory, 1)); next.activeProcessors = ProcessInfo.processInfo.activeProcessorCount; next.cpuTemperatureMax = snapshot.cpuTemperatureMax; next.cpuTemperatureAverage = snapshot.cpuTemperatureAverage; next.fans = snapshot.fans; next.thermalState = thermalLabel(); next.isThermallyConstrained = thermalIsConstrained(); next.freeStorage = storage.available; next.storageUsedFraction = storage.usedFraction; next.downloadPerSecond = down; next.uploadPerSecond = up; next.networkInterfaces = counters.count; next.networkDetails = primaryNetworkDetails(); next.processes = snapshot.processes; next.folders = selectedFolderUsage; next.storageEntries = selectedStorageDrilldown?.entries ?? []; next.storageTotalBytes = selectedStorageDrilldown?.totalBytes ?? 0; next.hiddenStorageEntryCount = selectedStorageDrilldown?.hiddenEntryCount ?? 0; next.folderRootName = selectedFolderURL?.lastPathComponent; applyBattery(to: &next); snapshot = next
         if hasCPUReading { append(TimeSample(date: now, value: next.cpuUsage), to: &cpuHistory) }
         if hasNetworkReading { append(NetworkSample(date: now, received: Double(down) / 1_000_000, sent: Double(up) / 1_000_000), to: &networkHistory) }
         refreshProcessesIfNeeded()
@@ -817,11 +858,16 @@ private final class MonitorStore: ObservableObject {
         folderAnalysisTask?.cancel()
         isAnalyzingFolder = true
         folderAnalysisTask = Task.detached { [weak self] in
-            let usage = childFolderUsage(at: url)
+            guard let drilldown = StorageInspector.inspect(root: url, shouldCancel: { Task.isCancelled }) else { return }
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 self?.selectedFolderURL = url
-                self?.selectedFolderUsage = usage
+                self?.selectedStorageDrilldown = drilldown
+                let colors: [Color] = [.purple, .blue, .mint, .orange, .pink, .teal]
+                self?.selectedFolderUsage = drilldown.entries.enumerated().compactMap { index, entry in
+                    guard entry.kind == .folder else { return nil }
+                    return FolderUsage(name: entry.name, url: entry.url, size: entry.size, color: colors[index % colors.count])
+                }
                 self?.isAnalyzingFolder = false
                 self?.refresh()
             }

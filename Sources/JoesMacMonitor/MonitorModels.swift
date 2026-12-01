@@ -99,8 +99,12 @@ struct SystemSnapshot {
     var downloadPerSecond: Int64 = 0
     var uploadPerSecond: Int64 = 0
     var networkInterfaces = 0
+    var networkDetails: NetworkInterfaceDetails?
     var processes: [ProcessInfoRow] = []
     var folders: [FolderUsage] = []
+    var storageEntries: [StorageEntry] = []
+    var storageTotalBytes: Int64 = 0
+    var hiddenStorageEntryCount = 0
     var folderRootName: String?
     var fanLoad: Double? {
         guard !fans.isEmpty else { return nil }

@@ -56,11 +56,17 @@ private struct Sidebar: View {
     let snapshot: SystemSnapshot
 
     private var status: (text: String, icon: String, color: Color) {
-        if snapshot.isThermallyConstrained { return ("Thermal attention needed", "exclamationmark.triangle.fill", .orange) }
-        if snapshot.cpuUsage >= 85 { return ("CPU load is high", "exclamationmark.triangle.fill", .orange) }
-        if snapshot.memoryFraction >= 0.85 { return ("Memory use is high", "exclamationmark.triangle.fill", .orange) }
-        if snapshot.storageUsedFraction >= 0.9 { return ("Startup disk space is low", "exclamationmark.triangle.fill", .orange) }
-        return ("Everything is within normal range", "checkmark.circle.fill", .secondary)
+        let thermal: HealthTone = snapshot.thermalState == "Critical thermal pressure" ? .urgent : snapshot.isThermallyConstrained ? .elevated : snapshot.thermalState == "Elevated temperature" ? .watch : .okay
+        let cpu = HealthTone.highIsWorse(snapshot.cpuUsage, watch: 70, elevated: 85, urgent: 95)
+        let memory = HealthTone.highIsWorse(snapshot.memoryFraction * 100, watch: 75, elevated: 85, urgent: 95)
+        let storage = HealthTone.highIsWorse(snapshot.storageUsedFraction * 100, watch: 80, elevated: 90, urgent: 97)
+        let worst = [thermal, cpu, memory, storage].max() ?? .okay
+        switch worst {
+        case .urgent: return ("Immediate attention needed", "exclamationmark.octagon.fill", worst.color)
+        case .elevated: return ("Something needs attention", "exclamationmark.triangle.fill", worst.color)
+        case .watch: return ("One metric is elevated", "exclamationmark.circle.fill", worst.color)
+        case .okay: return ("Everything is within normal range", "checkmark.circle.fill", worst.color)
+        }
     }
 
     var body: some View {
@@ -262,10 +268,10 @@ private struct NetworkView: View {
 
 private struct PowerView: View {
     let snapshot: SystemSnapshot
-    private var batteryColor: Color {
-        if snapshot.batteryLevel < 20 { return .red }
-        if let health = snapshot.batteryHealth, health < 80 { return .orange }
-        return .green
+    private var batteryTone: HealthTone {
+        let level = HealthTone.lowIsWorse(snapshot.batteryLevel, watch: 35, elevated: 20, urgent: 10)
+        let health = snapshot.batteryHealth.map { HealthTone.lowIsWorse($0, watch: 90, elevated: 80, urgent: 60) } ?? .okay
+        return max(level, health)
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -275,7 +281,7 @@ private struct PowerView: View {
                     Image(systemName: "battery.100percent.bolt")
                         .font(.system(size: 76, weight: .regular))
                         .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(batteryColor)
+                        .foregroundStyle(batteryTone.color)
                     Text(snapshot.batteryLevel.formatted(.number.precision(.fractionLength(0))) + "%")
                         .font(.system(size: 34, weight: .semibold, design: .rounded))
                     Text(snapshot.powerSource == "AC Power" ? "Charging" : snapshot.powerSource)
@@ -318,7 +324,7 @@ private struct ThermalView: View {
 
 private struct ThermalStatusPanel: View {
     let snapshot: SystemSnapshot
-    private var color: Color { snapshot.isThermallyConstrained ? .orange : snapshot.thermalState == "Elevated temperature" ? .yellow : .green }
+    private var tone: HealthTone { snapshot.thermalState == "Critical thermal pressure" ? .urgent : snapshot.isThermallyConstrained ? .elevated : snapshot.thermalState == "Elevated temperature" ? .watch : .okay }
     private var detail: String {
         if snapshot.isThermallyConstrained { return "macOS is reducing performance to manage heat." }
         if snapshot.thermalState == "Elevated temperature" { return "Cooling is active; macOS has not reported a performance warning." }
@@ -326,16 +332,16 @@ private struct ThermalStatusPanel: View {
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: snapshot.isThermallyConstrained ? "thermometer.high" : "checkmark.shield.fill")
-                .font(.title2).foregroundStyle(color)
+                .font(.title2).foregroundStyle(tone.color)
             VStack(alignment: .leading, spacing: 2) {
                 Text(snapshot.thermalState).font(.headline)
                 Text(detail).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            if let load = snapshot.fanLoad { Text("Fans \(load.formatted(.number.precision(.fractionLength(0))))%").font(.subheadline.weight(.semibold)).monospacedDigit().foregroundStyle(color) }
+            if let load = snapshot.fanLoad { Text("Fans \(load.formatted(.number.precision(.fractionLength(0))))%").font(.subheadline.weight(.semibold)).monospacedDigit().foregroundStyle(HealthTone.highIsWorse(load, watch: 65, elevated: 80, urgent: 95).color) }
         }
         .padding(16)
-        .background(color.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
+        .background(tone.color.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
     }
 }
 
@@ -350,7 +356,7 @@ private struct FanPanel: View {
                 ForEach(fans) { fan in
                     VStack(alignment: .leading, spacing: 6) {
                         HStack { Text(fan.name).font(.subheadline.weight(.medium)); Spacer(); Text("\(fan.percent.formatted(.number.precision(.fractionLength(0))))% · \(fan.currentRPM.formatted(.number.precision(.fractionLength(0)))) RPM").font(.subheadline.monospacedDigit()) }
-                        ProgressView(value: fan.percent, total: 100).tint(fan.percent >= 80 ? .orange : .blue)
+                        ProgressView(value: fan.percent, total: 100).tint(HealthTone.highIsWorse(fan.percent, watch: 65, elevated: 80, urgent: 95).color)
                         Text("Maximum \(fan.maximumRPM.formatted(.number.precision(.fractionLength(0)))) RPM").font(.caption).foregroundStyle(.secondary)
                     }
                     if fan.id != fans.last?.id { Divider() }
@@ -367,6 +373,7 @@ private struct StorageView: View {
     let chooseFolder: () -> Void
     let drillInto: (FolderUsage) -> Void
     let goUp: () -> Void
+    private var usageTone: HealthTone { HealthTone.highIsWorse(snapshot.storageUsedFraction * 100, watch: 80, elevated: 90, urgent: 97) }
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             PageHeader(title: "Storage", subtitle: "A practical map of your disk", range: nil)
@@ -375,11 +382,11 @@ private struct StorageView: View {
                 GeometryReader { proxy in
                     HStack(spacing: 4) {
                         RoundedRectangle(cornerRadius: 7)
-                            .fill(.purple)
+                            .fill(usageTone.color)
                             .frame(width: max(20, proxy.size.width * snapshot.storageUsedFraction))
                             .overlay(alignment: .bottomLeading) { Text("Used").font(.caption2).foregroundStyle(.white).padding(8) }
                         RoundedRectangle(cornerRadius: 7)
-                            .fill(.mint.opacity(0.8))
+                            .fill(.green.opacity(0.8))
                             .frame(width: max(20, proxy.size.width * (1 - snapshot.storageUsedFraction)))
                             .overlay(alignment: .bottomLeading) { Text("Free").font(.caption2).foregroundStyle(.white).padding(8) }
                     }
@@ -400,8 +407,9 @@ private struct ActivityField: View {
     let range: TimeRange
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack { VStack(alignment: .leading, spacing: 3) { Text("System activity").font(.headline); Text("CPU utilisation over the selected range").font(.caption).foregroundStyle(.secondary) }; Spacer(); Label(cpu > 80 ? "High load" : "No pressure", systemImage: cpu > 80 ? "exclamationmark.triangle.fill" : "checkmark.circle.fill").font(.caption).foregroundStyle(cpu > 80 ? .orange : .green) }
-            TimelineChart(samples: history, range: range, title: "CPU utilisation", unit: "%", color: .blue, domain: 0...100)
+            let tone = HealthTone.highIsWorse(cpu, watch: 70, elevated: 85, urgent: 95)
+            HStack { VStack(alignment: .leading, spacing: 3) { Text("System activity").font(.headline); Text("CPU utilisation over the selected range").font(.caption).foregroundStyle(.secondary) }; Spacer(); Label(tone == .okay ? "No pressure" : tone == .watch ? "Elevated load" : tone == .elevated ? "High load" : "Critical load", systemImage: tone == .okay ? "checkmark.circle.fill" : "exclamationmark.triangle.fill").font(.caption).foregroundStyle(tone.color) }
+            TimelineChart(samples: history, range: range, title: "CPU utilisation", unit: "%", color: tone.color, domain: 0...100)
         }
         .padding(19)
         .background(.background, in: RoundedRectangle(cornerRadius: 14))

@@ -1,6 +1,24 @@
 import Foundation
 import SwiftUI
 
+enum HealthTone: Int, Comparable {
+    case okay, watch, elevated, urgent
+    static func < (lhs: HealthTone, rhs: HealthTone) -> Bool { lhs.rawValue < rhs.rawValue }
+    var color: Color { switch self { case .okay: .green; case .watch: .yellow; case .elevated: .orange; case .urgent: .red } }
+    static func highIsWorse(_ value: Double, watch: Double, elevated: Double, urgent: Double) -> HealthTone {
+        if value >= urgent { return .urgent }
+        if value >= elevated { return .elevated }
+        if value >= watch { return .watch }
+        return .okay
+    }
+    static func lowIsWorse(_ value: Double, watch: Double, elevated: Double, urgent: Double) -> HealthTone {
+        if value <= urgent { return .urgent }
+        if value <= elevated { return .elevated }
+        if value <= watch { return .watch }
+        return .okay
+    }
+}
+
 enum MonitorSection: String, CaseIterable, Identifiable {
     case overview = "Overview", cpu = "CPU & Memory", network = "Network", power = "Power", thermal = "Thermals", storage = "Storage"
     var id: String { rawValue }

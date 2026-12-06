@@ -22,8 +22,10 @@ final class JoesMacMonitorTests: XCTestCase {
         XCTAssertEqual(cpuUsage(current: current, previous: previous), 30, accuracy: 0.0001)
     }
 
-    func testCPUUsageWithoutBaselineIsZero() {
-        XCTAssertEqual(cpuUsage(current: CPUTicks(user: 1, system: 1, idle: 1, nice: 1), previous: nil), 0)
+    func testCPUSamplerHasNoReadingUntilSecondSample() {
+        var sampler = CPUSampler()
+        XCTAssertNil(sampler.sample(), "The first read must be unavailable, not 0%")
+        XCTAssertNotNil(sampler.sample())
     }
 
     func testNetworkRatesReturnsInboundAndOutboundSeparately() {
@@ -49,5 +51,16 @@ final class JoesMacMonitorTests: XCTestCase {
         XCTAssertEqual(formatCPUTime(65), "1:05")
         XCTAssertEqual(formatCPUTime(3_661), "1:01:01")
         XCTAssertEqual(parseCPUTime("1:01:01"), 3_661)
+    }
+
+    func testMissingValuesFormatAsDashNotZero() {
+        XCTAssertEqual(formatPercent(nil), "—")
+        XCTAssertEqual(formatRate(nil), "—")
+        XCTAssertEqual(formatTemperature(nil), "Unavailable")
+        XCTAssertEqual(formatDuration(minutes: 79), "1 hr 19 min")
+    }
+
+    func testCBufferDecoding() {
+        XCTAssertEqual(string(fromCBuffer: [101, 110, 48, 0, 120]), "en0")
     }
 }

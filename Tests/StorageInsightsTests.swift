@@ -23,4 +23,22 @@ final class StorageInsightsTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory
         XCTAssertNil(StorageInspector.inspect(root: root, shouldCancel: { true }))
     }
+
+    func testUnreadableFolderReturnsNil() {
+        XCTAssertNil(StorageInspector.inspect(root: URL(fileURLWithPath: "/nonexistent-\(UUID().uuidString)")))
+    }
+
+    /// Drilldown must never climb above the folder the user chose.
+    func testStrictDescendantBoundary() {
+        let root = URL(fileURLWithPath: "/Users/me/Projects")
+        XCTAssertTrue(isStrictDescendant(URL(fileURLWithPath: "/Users/me/Projects/App"), of: root))
+        XCTAssertFalse(isStrictDescendant(root, of: root))
+        XCTAssertFalse(isStrictDescendant(URL(fileURLWithPath: "/Users/me"), of: root))
+        XCTAssertFalse(isStrictDescendant(URL(fileURLWithPath: "/Users/me/ProjectsOld"), of: root))
+    }
+
+    func testCapacityUsedFractionIsClamped() {
+        XCTAssertEqual(StorageCapacity(volumeName: "Disk", totalBytes: 1_000, availableBytes: 250).usedFraction, 0.75)
+        XCTAssertEqual(StorageCapacity(volumeName: "Disk", totalBytes: 0, availableBytes: 0).usedFraction, 0)
+    }
 }

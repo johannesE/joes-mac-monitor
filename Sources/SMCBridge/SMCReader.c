@@ -1,4 +1,4 @@
-#include "SMCReader.h"
+#include "include/SMCReader.h"
 #include <IOKit/IOKitLib.h>
 #include <string.h>
 

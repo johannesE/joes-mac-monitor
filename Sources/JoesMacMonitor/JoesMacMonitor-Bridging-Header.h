@@ -1,1 +1,1 @@
-#import "SMCReader.h"
+#import "../SMCBridge/include/SMCReader.h"

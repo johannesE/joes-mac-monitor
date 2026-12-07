@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 enum MonitorScene {
-    /// The main window's WindowGroup id. SwiftUI names its NSWindows "<id>-AppWindow-<n>".
+    /// The main window's scene id. SwiftUI names its NSWindow "<id>" or "<id>-AppWindow-<n>".
     static let mainWindowID = "monitor-main"
     /// `@AppStorage` key for the "Show in menu bar" preference (default on).
     static let showsMenuBarItemKey = "showsMenuBarItem"
@@ -11,12 +11,34 @@ enum MonitorScene {
         guard let identifier = window.identifier?.rawValue else { return false }
         return identifier == mainWindowID || identifier.hasPrefix(mainWindowID + "-")
     }
+
+    @MainActor static var hasMainWindow: Bool {
+        NSApp.windows.contains { isMainWindow($0) && ($0.isVisible || $0.isMiniaturized) }
+    }
+
+    /// A launch always shows the monitor, unless the app was launched hidden on purpose.
+    static func shouldShowMainWindowAtLaunch(hasMainWindow: Bool, isHidden: Bool) -> Bool {
+        !hasMainWindow && !isHidden
+    }
 }
 
-/// Keeps the app (and its sampling) running after the main window is closed.
+/// Keeps the app (and its sampling) running after the main window is closed, and makes sure
+/// a launch shows the main window.
 @MainActor
 final class MonitorAppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    /// macOS can relaunch the app with no window, for example when window restoration remembers
+    /// that it was closed at quit. Once launch has settled, ask for the window the way a Dock click
+    /// does; SwiftUI then opens the single main `Window` (or just activates it if one appeared).
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Hosting unit tests: leave windows alone.
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+        Task { @MainActor in
+            guard MonitorScene.shouldShowMainWindowAtLaunch(hasMainWindow: MonitorScene.hasMainWindow, isHidden: NSApp.isHidden) else { return }
+            NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: NSWorkspace.OpenConfiguration())
+        }
+    }
 }
 
 /// Compact menu bar label: a status glyph plus CPU load. The glyph is coloured only when

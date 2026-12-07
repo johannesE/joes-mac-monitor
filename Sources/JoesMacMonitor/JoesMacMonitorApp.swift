@@ -14,7 +14,8 @@ struct JoesMacMonitorApp: App {
     }
 
     var body: some Scene {
-        WindowGroup(id: MonitorScene.mainWindowID) {
+        // A single-instance Window: asking for it (launch, Dock click, menu bar) can never duplicate it.
+        Window("Joe’s Mac Monitor", id: MonitorScene.mainWindowID) {
             MonitorWindow(store: store)
                 .frame(minWidth: 980, minHeight: 680)
         }

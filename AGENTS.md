@@ -41,6 +41,7 @@ Keep this file current whenever a session reveals a lasting implementation, test
 - `Views/MenuBarView.swift`: menu bar label and panel, Settings view, `MonitorScene` ids, and the app delegate. Process icons come from the main-actor `ProcessIconCache` in `ProcessesView.swift`, keyed by bundle path; never call `NSWorkspace` per row per refresh.
 - `Metrics/MemoryMetrics.swift` (pressure, breakdown, swap) and `Metrics/GPUMetrics.swift` (IOAccelerator utilisation). MonitorStore also keeps `memoryHistory` and `gpuHistory`, appended every 2 s.
 - `Views/`: one file per screen plus `Components.swift` (`monitorPanel`, `PageHeader`, rows/tiles) and `Charts.swift`.
+- `Resources/AppIcon.icon`: the app icon (Icon Composer format, SVG layers in `Assets/`; `ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon`). SwiftPM excludes it. Its arc uses the health colours, so keep it in step with `HealthTone`. App UI uses SF Symbols, not bitmap illustrations.
 - `Sources/SMCBridge/`: the C SMC fan bridge as its own target (SwiftPM cannot mix C and Swift). Preserve its no-sudo behavior. Xcode reaches it through the bridging header; SwiftPM through `import SMCBridge`.
 - The Xcode project uses folder-synchronized groups. Do not add per-file entries to `project.pbxproj`.
 - Chart hover code uses `ChartProxy.plotFrame`; do not reintroduce deprecated `plotAreaFrame` usage.

@@ -1,6 +1,13 @@
+<p align="center"><img src="docs/images/app-icon.png" width="128" alt="Joe's Mac Monitor icon: a gauge in green, yellow, orange and red"></p>
+
 # Joe's Mac Monitor
 
 A native macOS monitor built with SwiftUI. It keeps the important signals together: CPU and GPU load, memory pressure and memory in use, processes (grouped by app), network throughput, battery charge, health and power draw, CPU temperature and fans, thermal pressure, and storage, including an opt-in folder size inspector. A menu bar item shows the essentials when the window is closed.
+
+<p align="center">
+  <img src="docs/images/overview.jpg" width="49%" alt="Overview page with the Mac briefing and resource rows">
+  <img src="docs/images/cpu-memory.jpg" width="49%" alt="CPU and Memory page with the live CPU chart">
+</p>
 
 ## Run
 
@@ -34,3 +41,4 @@ The Xcode project uses folder-synchronized groups, so new files under `Sources/`
 - Processes with the same app bundle or executable are grouped into one expandable row. Turn grouping off with the toggle above the table.
 - Closing the window keeps the monitor running in the menu bar. Quit from the menu bar item; hide the item in Settings.
 - The included system-settings buttons use macOS deep links where available.
+- The app icon is an Icon Composer file, `Sources/JoesMacMonitor/Resources/AppIcon.icon`, built from two SVG layers (gauge and needle). Xcode compiles it into the Liquid Glass icon and a classic `.icns` for macOS 14 and 15.

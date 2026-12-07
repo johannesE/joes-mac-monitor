@@ -18,7 +18,7 @@ let package = Package(
         .executableTarget(
             name: "JoesMacMonitor",
             dependencies: ["SMCBridge"],
-            exclude: ["JoesMacMonitor-Bridging-Header.h"]
+            exclude: ["JoesMacMonitor-Bridging-Header.h", "Resources/AppIcon.icon"]
         )
     ]
 )
